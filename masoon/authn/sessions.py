@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from masoon.errors import InvalidSessionError
 from masoon.storage.memory import StoredSession
-from masoon.storage.protocols import SessionStore
+from masoon.storage.protocols import SessionRecord, SessionStore
 from masoon.types import Identity
 
 
@@ -21,6 +21,31 @@ def _generate_token() -> str:
 
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _new_session(
+    identity: Identity, now: datetime, validity: timedelta
+) -> tuple[str, StoredSession]:
+    """Return a new random token and the session record to store for it."""
+    token = _generate_token()
+    session = StoredSession(
+        token_hash=_hash_token(token),
+        user_id=identity.id,
+        username=identity.username,
+        created_at=now,
+        expires_at=now + validity,
+    )
+    return token, session
+
+
+def _is_expired(session: SessionRecord, now: datetime) -> bool:
+    """Return whether the session has expired. A session is invalid at its expiry time."""
+    return now >= session.expires_at
+
+
+def _identity_from_session(session: SessionRecord) -> Identity:
+    """Return the identity stored in a session record."""
+    return Identity(id=session.user_id, username=session.username)
 
 
 class SessionManager:
@@ -63,18 +88,8 @@ class SessionManager:
         The token is returned only here. Store it on the client, for example in a
         cookie, because it cannot be recovered later.
         """
-        now = self._clock()
-        token = _generate_token()
-
-        session = StoredSession(
-            token_hash=_hash_token(token),
-            user_id=identity.id,
-            username=identity.username,
-            created_at=now,
-            expires_at=now + self._validity,
-        )
+        token, session = _new_session(identity, self._clock(), self._validity)
         self._store.add(session)
-
         return token
 
     def validate(self, token: str) -> Identity:
@@ -92,11 +107,11 @@ class SessionManager:
         if session is None:
             raise InvalidSessionError
 
-        if self._clock() >= session.expires_at:
+        if _is_expired(session, self._clock()):
             self._store.delete(token_hash)
             raise InvalidSessionError
 
-        return Identity(id=session.user_id, username=session.username)
+        return _identity_from_session(session)
 
     def revoke(self, token: str) -> None:
         """Revoke a session token. Revoking an unknown token does nothing."""

@@ -1,10 +1,20 @@
 """Check permissions with role-based access control."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from masoon.errors import PermissionDeniedError
 from masoon.storage.protocols import RoleAssignmentStore
 from masoon.types import Identity, Role
+
+
+def _collect_permissions(roles: Mapping[str, Role], role_names: Iterable[str]) -> frozenset[str]:
+    """Return the combined permissions of the named roles, ignoring undefined role names."""
+    permissions: set[str] = set()
+    for role_name in role_names:
+        role = roles.get(role_name)
+        if role is not None:
+            permissions |= role.permissions
+    return frozenset(permissions)
 
 
 class Authorizer:
@@ -38,12 +48,7 @@ class Authorizer:
 
         Role names that are not defined are ignored.
         """
-        permissions: set[str] = set()
-        for role_name in self._assignments.get_roles(identity.id):
-            role = self._roles.get(role_name)
-            if role is not None:
-                permissions |= role.permissions
-        return frozenset(permissions)
+        return _collect_permissions(self._roles, self._assignments.get_roles(identity.id))
 
     def has_permission(self, identity: Identity, permission: str) -> bool:
         """Return whether the identity has the permission."""
