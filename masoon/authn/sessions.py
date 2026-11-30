@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from masoon.errors import InvalidSessionError
 from masoon.storage.memory import StoredSession
-from masoon.storage.protocols import SessionRecord, SessionStore
+from masoon.storage.protocols import AsyncSessionStore, SessionRecord, SessionStore
 from masoon.types import Identity
 
 
@@ -43,6 +43,13 @@ def _is_expired(session: SessionRecord, now: datetime) -> bool:
     return now >= session.expires_at
 
 
+def _check_validity(validity: timedelta) -> None:
+    """Raise ValueError unless the session validity is positive."""
+    if validity <= timedelta(0):
+        msg = "Session validity must be positive."
+        raise ValueError(msg)
+
+
 def _identity_from_session(session: SessionRecord) -> Identity:
     """Return the identity stored in a session record."""
     return Identity(id=session.user_id, username=session.username)
@@ -74,10 +81,7 @@ class SessionManager:
             ValueError: If the validity is zero or negative.
 
         """
-        if validity <= timedelta(0):
-            msg = "Session validity must be positive."
-            raise ValueError(msg)
-
+        _check_validity(validity)
         self._store = store
         self._validity = validity
         self._clock = clock if clock is not None else _utc_now
@@ -116,3 +120,70 @@ class SessionManager:
     def revoke(self, token: str) -> None:
         """Revoke a session token. Revoking an unknown token does nothing."""
         self._store.delete(_hash_token(token))
+
+
+class AsyncSessionManager:
+    """Manage session tokens for authenticated users with an async session store.
+
+    Tokens are random and returned only once, when the session is created.
+    Only a SHA-256 hash of each token is stored.
+    """
+
+    def __init__(
+        self,
+        store: AsyncSessionStore,
+        validity: timedelta,
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        """Initialize the session manager.
+
+        Args:
+            store: The async session store that keeps session records.
+            validity: How long a session stays valid after it is created.
+            clock: A function that returns the current time in UTC. Defaults to the
+                system clock. Pass a custom clock in tests to control time.
+
+        Raises:
+            ValueError: If the validity is zero or negative.
+
+        """
+        _check_validity(validity)
+        self._store = store
+        self._validity = validity
+        self._clock = clock if clock is not None else _utc_now
+
+    async def create(self, identity: Identity) -> str:
+        """Create a session for the identity and return its token.
+
+        The token is returned only here. Store it on the client, for example in a
+        cookie, because it cannot be recovered later.
+        """
+        token, session = _new_session(identity, self._clock(), self._validity)
+        await self._store.add(session)
+        return token
+
+    async def validate(self, token: str) -> Identity:
+        """Return the identity for a valid session token.
+
+        Expired sessions are deleted from the store.
+
+        Raises:
+            InvalidSessionError: If the token is unknown, expired, or revoked.
+
+        """
+        token_hash = _hash_token(token)
+        session = await self._store.get_by_token_hash(token_hash)
+
+        if session is None:
+            raise InvalidSessionError
+
+        if _is_expired(session, self._clock()):
+            await self._store.delete(token_hash)
+            raise InvalidSessionError
+
+        return _identity_from_session(session)
+
+    async def revoke(self, token: str) -> None:
+        """Revoke a session token. Revoking an unknown token does nothing."""
+        await self._store.delete(_hash_token(token))
