@@ -19,6 +19,9 @@ Framework-agnostic authentication and authorization for Python.
 - **Argon2 password hashing** with secure defaults (optional extra).
 - **FastAPI integration**: protect routes with a login or a permission check in one line
   (optional extra).
+- **Async support**: async versions of the authenticator, session manager, and authorizer
+  for async database drivers. Password hashing runs in a worker thread, so it never blocks
+  the event loop.
 - **Bring your own storage**: plug in any database or ORM by implementing a small protocol.
 - **Safe failures**: a wrong password and an unknown username raise the same error and take
   about the same time, so attackers cannot discover which usernames exist.
@@ -27,6 +30,7 @@ Framework-agnostic authentication and authorization for Python.
 
 **Planned**
 
+- Async support in the FastAPI integration.
 - Integrations for Django and Flask.
 
 ## Installation
@@ -491,6 +495,142 @@ is only sent over HTTPS.
 
 `MasoonFastAPI` is imported from `masoon.contrib.fastapi`, not from `masoon`, so that
 `import masoon` keeps working without FastAPI installed.
+
+## Async
+
+If your application uses an async database driver, such as asyncpg, aiosqlite, or
+SQLAlchemy's async engine, use the async classes. They work exactly like the synchronous
+ones, but their methods are `async` and they use async stores:
+
+| Synchronous | Async |
+|---|---|
+| `Authenticator` | `AsyncAuthenticator` |
+| `SessionManager` | `AsyncSessionManager` |
+| `Authorizer` | `AsyncAuthorizer` |
+| `UserStore`, `SessionStore`, `RoleAssignmentStore` | `AsyncUserStore`, `AsyncSessionStore`, `AsyncRoleAssignmentStore` |
+| `InMemoryUserStore`, `InMemorySessionStore`, `InMemoryRoleAssignmentStore` | `AsyncInMemoryUserStore`, `AsyncInMemorySessionStore`, `AsyncInMemoryRoleAssignmentStore` |
+
+```python
+import asyncio
+from datetime import timedelta
+
+from masoon import (
+    Argon2PasswordHasher,
+    AsyncAuthenticator,
+    AsyncAuthorizer,
+    AsyncInMemoryRoleAssignmentStore,
+    AsyncInMemorySessionStore,
+    AsyncInMemoryUserStore,
+    AsyncSessionManager,
+    PermissionDeniedError,
+    Role,
+    StoredUser,
+)
+
+
+async def main() -> None:
+    hasher = Argon2PasswordHasher()
+
+    users = AsyncInMemoryUserStore()
+    await users.add(
+        StoredUser(
+            id="1",
+            username="alice",
+            hashed_password=hasher.hash_password(password="correct horse battery staple"),
+        ),
+    )
+
+    authenticator = AsyncAuthenticator(store=users, hasher=hasher)
+    sessions = AsyncSessionManager(store=AsyncInMemorySessionStore(), validity=timedelta(days=1))
+
+    assignments = AsyncInMemoryRoleAssignmentStore()
+    await assignments.assign(user_id="1", role_name="editor")
+    authorizer = AsyncAuthorizer(
+        roles=[Role(name="editor", permissions=frozenset({"posts:edit"}))],
+        assignments=assignments,
+    )
+
+    identity = await authenticator.authenticate(
+        username="alice",
+        password="correct horse battery staple",
+    )
+    token = await sessions.create(identity)
+    print(await sessions.validate(token))  # Identity(id='1', username='alice')
+
+    print(await authorizer.has_permission(identity, "posts:edit"))  # True
+    try:
+        await authorizer.require(identity, "posts:delete")
+    except PermissionDeniedError as error:
+        print(error)  # Permission denied: posts:delete
+
+    await sessions.revoke(token)
+
+
+asyncio.run(main())
+```
+
+How the async classes work:
+
+- **The same rules apply.** Wrong passwords and unknown usernames raise the same error,
+  only token hashes are stored, expired sessions are deleted, and access is denied by
+  default. The sync and async classes share the same internal logic.
+- **Password hashing does not block the event loop.** Argon2 is deliberately slow, so
+  `AsyncAuthenticator` verifies passwords in a worker thread with `asyncio.to_thread`.
+  Other requests keep running while a password is checked.
+- **Constructors are not async.** Create the classes and stores normally, without
+  `await`. Only their methods are async.
+- **Do not mix sync and async.** The async classes need async stores, and the
+  synchronous classes need synchronous stores. Type checkers report a mismatch.
+- **Policies stay synchronous.** Policies are plain functions. To use permissions in a
+  policy with `AsyncAuthorizer`, load them first and check them in the policy:
+
+```python
+permissions = await authorizer.permissions_for(identity)
+
+can_edit: Policy[Post] = any_of(
+    lambda _identity, _post: "posts:edit" in permissions,
+    is_owner(lambda post: post.author_id),
+)
+enforce(can_edit, identity, post)
+```
+
+### Async stores in your own database
+
+An async store has the same methods as its synchronous protocol, defined with
+`async def`. For example, an `AsyncUserStore` with
+[aiosqlite](https://pypi.org/project/aiosqlite/):
+
+```python
+from dataclasses import dataclass
+
+import aiosqlite
+
+
+@dataclass(frozen=True)
+class UserRow:
+    id: str
+    username: str
+    hashed_password: str
+
+
+class DatabaseAsyncUserStore:
+    def __init__(self, connection: aiosqlite.Connection) -> None:
+        self._connection = connection
+
+    async def get_by_username(self, username: str) -> UserRow | None:
+        async with self._connection.execute(
+            "SELECT id, username, hashed_password FROM users WHERE username = ?",
+            (username,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        return UserRow(id=str(row[0]), username=row[1], hashed_password=row[2])
+```
+
+`AsyncSessionStore` needs `async def` versions of `add`, `get_by_token_hash`, and
+`delete`, and `AsyncRoleAssignmentStore` needs an `async def get_roles`. The rules are the
+same as for the synchronous stores described below.
 
 ## Using your own database
 
