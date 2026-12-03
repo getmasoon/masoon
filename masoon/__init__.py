@@ -2,9 +2,9 @@
 
 from typing import TYPE_CHECKING
 
-from masoon.authn.authenticator import Authenticator
+from masoon.authn.authenticator import AsyncAuthenticator, Authenticator
 from masoon.authn.passwords import PasswordHasher
-from masoon.authn.sessions import SessionManager
+from masoon.authn.sessions import AsyncSessionManager, SessionManager
 from masoon.authz.policies import (
     Policy,
     all_of,
@@ -14,7 +14,7 @@ from masoon.authz.policies import (
     is_owner,
     not_,
 )
-from masoon.authz.rbac import Authorizer
+from masoon.authz.rbac import AsyncAuthorizer, Authorizer
 from masoon.errors import (
     AuthenticationError,
     AuthorizationError,
@@ -25,6 +25,9 @@ from masoon.errors import (
     UserAlreadyExistsError,
 )
 from masoon.storage.memory import (
+    AsyncInMemoryRoleAssignmentStore,
+    AsyncInMemorySessionStore,
+    AsyncInMemoryUserStore,
     InMemoryRoleAssignmentStore,
     InMemorySessionStore,
     InMemoryUserStore,
@@ -32,6 +35,9 @@ from masoon.storage.memory import (
     StoredUser,
 )
 from masoon.storage.protocols import (
+    AsyncRoleAssignmentStore,
+    AsyncSessionStore,
+    AsyncUserStore,
     RoleAssignmentStore,
     SessionRecord,
     SessionStore,
@@ -45,6 +51,15 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Argon2PasswordHasher",
+    "AsyncAuthenticator",
+    "AsyncAuthorizer",
+    "AsyncInMemoryRoleAssignmentStore",
+    "AsyncInMemorySessionStore",
+    "AsyncInMemoryUserStore",
+    "AsyncRoleAssignmentStore",
+    "AsyncSessionManager",
+    "AsyncSessionStore",
+    "AsyncUserStore",
     "AuthenticationError",
     "Authenticator",
     "AuthorizationError",

@@ -1,6 +1,6 @@
 [project]
 name = "masoon"
-version = "0.5.1"
+version = "0.6.0"
 description = "Framework-agnostic authentication and authorization for Python."
 readme = "README.md"
 license = "Apache-2.0"
@@ -54,6 +54,7 @@ dev = [
     "httpx>=0.28.1",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
     "ruff>=0.17.3",
     "ty>=0.0.97",
     "typos>=1.51.1",
@@ -95,3 +96,5 @@ error-on-warning = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

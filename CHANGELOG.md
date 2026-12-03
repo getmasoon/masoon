@@ -8,6 +8,26 @@ is below 1.0.0, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-03
+
+### Added
+
+- Async support for applications that use async database drivers:
+  - `AsyncAuthenticator`, `AsyncSessionManager`, and `AsyncAuthorizer`, with the same
+    behavior as their synchronous versions and `async` methods.
+  - `AsyncUserStore`, `AsyncSessionStore`, and `AsyncRoleAssignmentStore` protocols for
+    async storage backends.
+  - `AsyncInMemoryUserStore`, `AsyncInMemorySessionStore`, and
+    `AsyncInMemoryRoleAssignmentStore` for tests and examples.
+- `AsyncAuthenticator` verifies passwords in a worker thread with `asyncio.to_thread`, so
+  Argon2 hashing does not block the event loop.
+
+### Changed
+
+- The session, role, and authentication logic is shared between the synchronous and async
+  classes, so both follow exactly the same rules. Behavior of the synchronous classes is
+  unchanged.
+
 ## [0.5.1] - 2026-11-28
 
 ### Fixed
@@ -108,7 +128,8 @@ is below 1.0.0, minor releases may include breaking changes.
 - A wrong password and an unknown username raise the same error and take about the same
   time, so attackers cannot discover which usernames exist.
 
-[Unreleased]: https://github.com/getmasoon/masoon/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/getmasoon/masoon/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/getmasoon/masoon/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/getmasoon/masoon/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/getmasoon/masoon/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/getmasoon/masoon/compare/v0.3.0...v0.4.0

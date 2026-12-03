@@ -99,3 +99,44 @@ class RoleAssignmentStore(Protocol):
         Return an empty set if the user has no roles.
         """
         ...
+
+
+class AsyncUserStore(Protocol):
+    """Define an async backend that looks up stored users."""
+
+    async def get_by_username(self, username: str) -> UserRecord | None:
+        """Return the user with the given username, or None if not found."""
+        ...
+
+
+class AsyncSessionStore(Protocol):
+    """Define an async backend that stores sessions.
+
+    Methods receive token hashes, never raw tokens.
+    """
+
+    async def add(self, session: SessionRecord) -> None:
+        """Store a new session."""
+        ...
+
+    async def get_by_token_hash(self, token_hash: str) -> SessionRecord | None:
+        """Return the session with the given token hash, or None if not found."""
+        ...
+
+    async def delete(self, token_hash: str) -> None:
+        """Delete the session with the given token hash, if it exists."""
+        ...
+
+
+class AsyncRoleAssignmentStore(Protocol):
+    """Define an async backend that records which roles are assigned to each user.
+
+    Roles themselves are defined in code. The store only keeps role names.
+    """
+
+    async def get_roles(self, user_id: str) -> frozenset[str]:
+        """Return the names of the roles assigned to the user.
+
+        Return an empty set if the user has no roles.
+        """
+        ...
