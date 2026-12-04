@@ -3,7 +3,8 @@
 Requires the optional ``fastapi`` extra: ``pip install 'masoon[fastapi]'``.
 """
 
-from collections.abc import Callable
+import contextlib
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -28,6 +29,47 @@ def _not_authenticated() -> HTTPException:
         detail=_NOT_AUTHENTICATED_DETAIL,
         headers={"WWW-Authenticate": _WWW_AUTHENTICATE},
     )
+
+
+def _forbidden() -> HTTPException:
+    """Return the 403 error used for every permission failure."""
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=_FORBIDDEN_DETAIL,
+    )
+
+
+def _token_from(credentials: HTTPAuthorizationCredentials | None, cookie_token: str | None) -> str:
+    """Return the session token of the request.
+
+    The ``Authorization: Bearer`` header is used if present, otherwise the cookie.
+
+    Raises:
+        HTTPException: 401 if the request has no session token.
+
+    """
+    token = credentials.credentials if credentials is not None else cookie_token
+    if not token:
+        raise _not_authenticated()
+    return token
+
+
+@contextlib.contextmanager
+def _session_errors() -> Generator[None]:
+    """Turn an ``InvalidSessionError`` raised in the block into the 401 error."""
+    try:
+        yield
+    except InvalidSessionError:
+        raise _not_authenticated() from None
+
+
+@contextlib.contextmanager
+def _permission_errors() -> Generator[None]:
+    """Turn a ``PermissionDeniedError`` raised in the block into the 403 error."""
+    try:
+        yield
+    except PermissionDeniedError:
+        raise _forbidden() from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,14 +130,10 @@ class MasoonFastAPI:
                 HTTPException: 401 if the session token is missing or not valid.
 
             """
-            token = credentials.credentials if credentials is not None else cookie_token
-            if not token:
-                raise _not_authenticated()
+            token = _token_from(credentials, cookie_token)
 
-            try:
+            with _session_errors():
                 identity = sessions.validate(token)
-            except InvalidSessionError:
-                raise _not_authenticated() from None
 
             return _Session(token=token, identity=identity)
 
@@ -155,13 +193,8 @@ class MasoonFastAPI:
                 HTTPException: 403 if the identity does not have the permission.
 
             """
-            try:
+            with _permission_errors():
                 authorizer.require(identity, permission)
-            except PermissionDeniedError:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=_FORBIDDEN_DETAIL,
-                ) from None
 
             return identity
 
