@@ -4,7 +4,7 @@ Requires the optional ``fastapi`` extra: ``pip install 'masoon[fastapi]'``.
 """
 
 import contextlib
-from collections.abc import Callable, Generator
+from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -12,14 +12,17 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyCookie, HTTPAuthorizationCredentials, HTTPBearer
 
-from masoon.authn.sessions import SessionManager
-from masoon.authz.rbac import Authorizer
+from masoon.authn.sessions import AsyncSessionManager, SessionManager
+from masoon.authz.rbac import AsyncAuthorizer, Authorizer
 from masoon.errors import InvalidSessionError, PermissionDeniedError
 from masoon.types import Identity
 
 _FORBIDDEN_DETAIL = "Forbidden"
 _NOT_AUTHENTICATED_DETAIL = "Not authenticated"
 _WWW_AUTHENTICATE = "Bearer"
+
+type _IdentityDependency = Callable[..., Identity] | Callable[..., Awaitable[Identity]]
+type _TokenDependency = Callable[..., str] | Callable[..., Awaitable[str]]
 
 
 def _not_authenticated() -> HTTPException:
@@ -96,21 +99,28 @@ class MasoonFastAPI:
     The session token is read from the ``Authorization: Bearer <token>`` header, or
     from a cookie if the header is not present. The token is validated only once per
     request, even if a route uses several of these dependencies.
+
+    Both the synchronous and the async session managers and authorizers are
+    supported, in any combination. With async ones, the dependencies are ``async``
+    functions and run on the event loop; with synchronous ones, FastAPI runs them in
+    a worker thread.
     """
 
     def __init__(
         self,
-        sessions: SessionManager,
-        authorizer: Authorizer | None = None,
+        sessions: SessionManager | AsyncSessionManager,
+        authorizer: Authorizer | AsyncAuthorizer | None = None,
         *,
         cookie_name: str = "session",
     ) -> None:
         """Initialize the integration.
 
         Args:
-            sessions: The session manager used to validate session tokens.
-            authorizer: The authorizer used by ``require_permission``. Only needed
-                if your routes check permissions.
+            sessions: The session manager used to validate session tokens, either
+                ``SessionManager`` or ``AsyncSessionManager``.
+            authorizer: The authorizer used by ``require_permission``, either
+                ``Authorizer`` or ``AsyncAuthorizer``. Only needed if your routes
+                check permissions.
             cookie_name: The name of the cookie that holds the session token.
 
         """
@@ -119,6 +129,72 @@ class MasoonFastAPI:
 
         bearer = HTTPBearer(auto_error=False)
         cookie = APIKeyCookie(name=cookie_name, auto_error=False)
+
+        self.current_identity: _IdentityDependency
+        self.current_token: _TokenDependency
+
+        if isinstance(sessions, AsyncSessionManager):
+            self._build_async_dependencies(sessions, bearer, cookie)
+        else:
+            self._build_sync_dependencies(sessions, bearer, cookie)
+
+    def _build_async_dependencies(
+        self,
+        sessions: AsyncSessionManager,
+        bearer: HTTPBearer,
+        cookie: APIKeyCookie,
+    ) -> None:
+        """Create the session dependencies for an async session manager."""
+
+        async def current_session(
+            credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+            cookie_token: Annotated[str | None, Depends(cookie)],
+        ) -> _Session:
+            """Return the validated session of the request.
+
+            Raises:
+                HTTPException: 401 if the session token is missing or not valid.
+
+            """
+            token = _token_from(credentials, cookie_token)
+
+            with _session_errors():
+                identity = await sessions.validate(token)
+
+            return _Session(token=token, identity=identity)
+
+        async def current_identity(
+            session: Annotated[_Session, Depends(current_session)],
+        ) -> Identity:
+            """Return the identity of the user who sent the request.
+
+            Raises:
+                HTTPException: 401 if the session token is missing or not valid.
+
+            """
+            return session.identity
+
+        async def current_token(
+            session: Annotated[_Session, Depends(current_session)],
+        ) -> str:
+            """Return the validated session token of the request.
+
+            Raises:
+                HTTPException: 401 if the session token is missing or not valid.
+
+            """
+            return session.token
+
+        self.current_identity = current_identity
+        self.current_token = current_token
+
+    def _build_sync_dependencies(
+        self,
+        sessions: SessionManager,
+        bearer: HTTPBearer,
+        cookie: APIKeyCookie,
+    ) -> None:
+        """Create the session dependencies for a synchronous session manager."""
 
         def current_session(
             credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
@@ -159,15 +235,15 @@ class MasoonFastAPI:
             """
             return session.token
 
-        self.current_identity: Callable[..., Identity] = current_identity
-        self.current_token: Callable[..., str] = current_token
+        self.current_identity = current_identity
+        self.current_token = current_token
 
     @property
     def cookie_name(self) -> str:
         """Return the name of the cookie that holds the session token."""
         return self._cookie_name
 
-    def require_permission(self, permission: str) -> Callable[..., Identity]:
+    def require_permission(self, permission: str) -> _IdentityDependency:
         """Return a dependency that requires the user to have a permission.
 
         The dependency authenticates the request first, then checks the
@@ -183,6 +259,24 @@ class MasoonFastAPI:
             raise ValueError(msg)
 
         authorizer = self._authorizer
+
+        if isinstance(authorizer, AsyncAuthorizer):
+
+            async def async_permission_dependency(
+                identity: Annotated[Identity, Depends(self.current_identity)],
+            ) -> Identity:
+                """Return the identity if it has the permission.
+
+                Raises:
+                    HTTPException: 403 if the identity does not have the permission.
+
+                """
+                with _permission_errors():
+                    await authorizer.require(identity, permission)
+
+                return identity
+
+            return async_permission_dependency
 
         def permission_dependency(
             identity: Annotated[Identity, Depends(self.current_identity)],
