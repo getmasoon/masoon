@@ -298,7 +298,8 @@ In a FastAPI application, call `add_exception_handlers(app)` once so that a
 
 The `fastapi` extra adds `MasoonFastAPI`, which provides FastAPI dependencies for
 authentication and authorization. Create it once with your `SessionManager` and, if your
-routes check permissions, your `Authorizer`.
+routes check permissions, your `Authorizer`. It also accepts `AsyncSessionManager` and
+`AsyncAuthorizer`; see [Async FastAPI](#async-fastapi).
 
 ```python
 from datetime import timedelta
@@ -419,6 +420,9 @@ How the integration works:
   `ValueError` when your routes are defined, not during a request.
 - **API docs.** Both token locations appear in FastAPI's `/docs` page, so you can test
   protected routes with the **Authorize** button.
+- **Sync or async.** `MasoonFastAPI` accepts `SessionManager` or `AsyncSessionManager`,
+  and `Authorizer` or `AsyncAuthorizer`, in any combination. Your routes use the same
+  dependencies either way.
 
 ### Validating tokens yourself
 
@@ -495,6 +499,97 @@ is only sent over HTTPS.
 
 `MasoonFastAPI` is imported from `masoon.contrib.fastapi`, not from `masoon`, so that
 `import masoon` keeps working without FastAPI installed.
+
+### Async FastAPI
+
+If your application uses async stores, pass `AsyncSessionManager` and `AsyncAuthorizer`
+to `MasoonFastAPI`. The dependencies are used exactly as before; only your own route code
+awaits the async methods.
+
+```python
+from datetime import timedelta
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Response, status
+from pydantic import BaseModel
+
+from masoon import (
+    Argon2PasswordHasher,
+    AsyncAuthenticator,
+    AsyncAuthorizer,
+    AsyncInMemoryRoleAssignmentStore,
+    AsyncInMemorySessionStore,
+    AsyncInMemoryUserStore,
+    AsyncSessionManager,
+    Identity,
+    InvalidCredentialsError,
+    Role,
+)
+from masoon.contrib.fastapi import MasoonFastAPI
+
+hasher = Argon2PasswordHasher()
+users = AsyncInMemoryUserStore()
+assignments = AsyncInMemoryRoleAssignmentStore()
+
+authenticator = AsyncAuthenticator(store=users, hasher=hasher)
+sessions = AsyncSessionManager(store=AsyncInMemorySessionStore(), validity=timedelta(days=1))
+authorizer = AsyncAuthorizer(
+    roles=[Role(name="editor", permissions=frozenset({"posts:edit"}))],
+    assignments=assignments,
+)
+
+masoon = MasoonFastAPI(sessions, authorizer)
+app = FastAPI()
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/login")
+async def login(credentials: LoginRequest) -> dict[str, str]:
+    try:
+        identity = await authenticator.authenticate(
+            username=credentials.username,
+            password=credentials.password,
+        )
+    except InvalidCredentialsError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password.",
+        ) from None
+    return {"access_token": await sessions.create(identity), "token_type": "bearer"}
+
+
+@app.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(token: Annotated[str, Depends(masoon.current_token)], response: Response) -> None:
+    await sessions.revoke(token)
+    response.delete_cookie(masoon.cookie_name)
+
+
+@app.get("/me")
+async def me(identity: Annotated[Identity, Depends(masoon.current_identity)]) -> dict[str, str]:
+    return {"id": identity.id, "username": identity.username}
+
+
+@app.put("/posts/{post_id}")
+async def edit_post(
+    post_id: int,
+    identity: Annotated[Identity, Depends(masoon.require_permission("posts:edit"))],
+) -> dict[str, int | str]:
+    return {"post_id": post_id, "edited_by": identity.id}
+```
+
+With async session managers and authorizers, the dependencies are `async` functions and
+run on the event loop. With synchronous ones, FastAPI runs them in a worker thread. The
+responses are identical in both cases: the same 401 and 403 bodies and headers, and the
+token is still validated only once per request. You can also combine them, for example
+an `AsyncSessionManager` with a synchronous `Authorizer`.
+
+`add_exception_handlers` works the same way in async routes: an `InvalidSessionError` from
+`await sessions.validate(...)` returns 401, and a `PermissionDeniedError` from
+`await authorizer.require(...)` returns 403.
 
 ## Async
 

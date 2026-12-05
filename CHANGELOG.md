@@ -8,6 +8,15 @@ is below 1.0.0, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-05
+
+### Added
+
+- `MasoonFastAPI` accepts `AsyncSessionManager` and `AsyncAuthorizer`, in any
+  combination with the synchronous versions. With async managers, `current_identity`,
+  `current_token`, and the `require_permission` dependencies are `async` functions that
+  run on the event loop. Responses and behavior are identical in both modes.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added
@@ -128,7 +137,8 @@ is below 1.0.0, minor releases may include breaking changes.
 - A wrong password and an unknown username raise the same error and take about the same
   time, so attackers cannot discover which usernames exist.
 
-[Unreleased]: https://github.com/getmasoon/masoon/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/getmasoon/masoon/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/getmasoon/masoon/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/getmasoon/masoon/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/getmasoon/masoon/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/getmasoon/masoon/compare/v0.4.0...v0.5.0
