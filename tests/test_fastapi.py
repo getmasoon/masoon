@@ -1,4 +1,6 @@
+import asyncio
 import importlib
+import inspect
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -9,6 +11,10 @@ from fastapi import Depends, FastAPI, Response, status
 from fastapi.testclient import TestClient
 
 from masoon import (
+    AsyncAuthorizer,
+    AsyncInMemoryRoleAssignmentStore,
+    AsyncInMemorySessionStore,
+    AsyncSessionManager,
     Authorizer,
     Identity,
     InMemoryRoleAssignmentStore,
@@ -24,6 +30,8 @@ from masoon.contrib.fastapi import MasoonFastAPI, add_exception_handlers
 
 COOKIE_NAME = "sid"
 NOT_AUTHENTICATED = {"detail": "Not authenticated"}
+ROLES = [Role(name="editor", permissions=frozenset({"posts:edit"}))]
+MODES = ["sync", "async"]
 
 
 class FakeTime:
@@ -34,33 +42,58 @@ class FakeTime:
         return self.now
 
 
+def _create_session(sessions: SessionManager | AsyncSessionManager, identity: Identity) -> str:
+    if isinstance(sessions, AsyncSessionManager):
+        return asyncio.run(sessions.create(identity))
+    return sessions.create(identity)
+
+
+def _revoke_session(sessions: SessionManager | AsyncSessionManager, token: str) -> None:
+    if isinstance(sessions, AsyncSessionManager):
+        asyncio.run(sessions.revoke(token))
+    else:
+        sessions.revoke(token)
+
+
+def _session_manager(mode: str, clock: FakeTime) -> SessionManager | AsyncSessionManager:
+    if mode == "async":
+        return AsyncSessionManager(
+            store=AsyncInMemorySessionStore(),
+            validity=timedelta(hours=1),
+            clock=clock,
+        )
+    return SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1), clock=clock)
+
+
+def _authorizer(mode: str) -> Authorizer | AsyncAuthorizer:
+    if mode == "async":
+        async_assignments = AsyncInMemoryRoleAssignmentStore()
+        asyncio.run(async_assignments.assign(user_id="1", role_name="editor"))
+        return AsyncAuthorizer(roles=ROLES, assignments=async_assignments)
+
+    assignments = InMemoryRoleAssignmentStore()
+    assignments.assign(user_id="1", role_name="editor")
+    return Authorizer(roles=ROLES, assignments=assignments)
+
+
 @dataclass(frozen=True)
 class App:
     client: TestClient
-    sessions: SessionManager
+    sessions: SessionManager | AsyncSessionManager
     masoon: MasoonFastAPI
     clock: FakeTime
     editor_token: str
     viewer_token: str
+    mode: str
+
+    def revoke(self, token: str) -> None:
+        _revoke_session(self.sessions, token)
 
 
-@pytest.fixture
-def app() -> App:
+def _build_app(session_mode: str, authorizer_mode: str) -> App:
     clock = FakeTime()
-    sessions = SessionManager(
-        store=InMemorySessionStore(),
-        validity=timedelta(hours=1),
-        clock=clock,
-    )
-
-    assignments = InMemoryRoleAssignmentStore()
-    assignments.assign(user_id="1", role_name="editor")
-    authorizer = Authorizer(
-        roles=[Role(name="editor", permissions=frozenset({"posts:edit"}))],
-        assignments=assignments,
-    )
-
-    masoon = MasoonFastAPI(sessions, authorizer, cookie_name=COOKIE_NAME)
+    sessions = _session_manager(session_mode, clock)
+    masoon = MasoonFastAPI(sessions, _authorizer(authorizer_mode), cookie_name=COOKIE_NAME)
     fastapi_app = FastAPI()
 
     @fastapi_app.get("/me")
@@ -90,22 +123,44 @@ def app() -> App:
     ) -> dict[str, str]:
         return {"id": identity.id, "token": session_token}
 
-    @fastapi_app.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-    def logout(
-        session_token: Annotated[str, Depends(masoon.current_token)],
-        response: Response,
-    ) -> None:
-        sessions.revoke(session_token)
-        response.delete_cookie(masoon.cookie_name)
+    if isinstance(sessions, AsyncSessionManager):
+        async_sessions = sessions
+
+        @fastapi_app.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+        async def async_logout(
+            session_token: Annotated[str, Depends(masoon.current_token)],
+            response: Response,
+        ) -> None:
+            await async_sessions.revoke(session_token)
+            response.delete_cookie(masoon.cookie_name)
+
+    else:
+        sync_sessions = sessions
+
+        @fastapi_app.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+        def logout(
+            session_token: Annotated[str, Depends(masoon.current_token)],
+            response: Response,
+        ) -> None:
+            sync_sessions.revoke(session_token)
+            response.delete_cookie(masoon.cookie_name)
 
     return App(
         client=TestClient(fastapi_app),
         sessions=sessions,
         masoon=masoon,
         clock=clock,
-        editor_token=sessions.create(Identity(id="1", username="alice")),
-        viewer_token=sessions.create(Identity(id="2", username="bob")),
+        editor_token=_create_session(sessions, Identity(id="1", username="alice")),
+        viewer_token=_create_session(sessions, Identity(id="2", username="bob")),
+        mode=session_mode,
     )
+
+
+@pytest.fixture(params=MODES)
+def app(request: pytest.FixtureRequest) -> App:
+    """Build the test app with sync or async session managers and authorizers."""
+    mode: str = request.param
+    return _build_app(mode, mode)
 
 
 def bearer(token: str) -> dict[str, str]:
@@ -215,7 +270,7 @@ def test_expired_token_returns_401(app: App) -> None:
 
 
 def test_revoked_token_returns_401(app: App) -> None:
-    app.sessions.revoke(app.editor_token)
+    app.revoke(app.editor_token)
 
     response = app.client.get("/me", headers=bearer(app.editor_token))
 
@@ -229,7 +284,7 @@ def test_revoked_token_returns_401(app: App) -> None:
 def test_every_authentication_failure_looks_the_same(app: App) -> None:
     missing = app.client.get("/me")
     invalid = app.client.get("/me", headers=bearer("not-a-real-token"))
-    app.sessions.revoke(app.viewer_token)
+    app.revoke(app.viewer_token)
     revoked = app.client.get("/me", headers=bearer(app.viewer_token))
     app.clock.now += timedelta(hours=2)
     expired = app.client.get("/me", headers=bearer(app.editor_token))
@@ -275,9 +330,9 @@ def test_permission_route_without_token_returns_401(app: App) -> None:
     )
 
 
-def test_require_permission_without_authorizer_fails_at_setup() -> None:
-    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
-    masoon = MasoonFastAPI(sessions)
+@pytest.mark.parametrize("mode", MODES)
+def test_require_permission_without_authorizer_fails_at_setup(mode: str) -> None:
+    masoon = MasoonFastAPI(_session_manager(mode, FakeTime()))
 
     with pytest.raises(ValueError, match="Authorizer"):
         masoon.require_permission("posts:edit")
@@ -347,13 +402,24 @@ def test_current_identity_and_token_belong_to_the_same_session(app: App) -> None
 
 def test_token_is_validated_once_per_request(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
-    validate = app.sessions.validate
+    sessions = app.sessions
 
-    def counting_validate(token: str) -> Identity:
-        calls.append(token)
-        return validate(token)
+    if isinstance(sessions, AsyncSessionManager):
+        async_validate = sessions.validate
 
-    monkeypatch.setattr(app.sessions, "validate", counting_validate)
+        async def counting_async_validate(token: str) -> Identity:
+            calls.append(token)
+            return await async_validate(token)
+
+        monkeypatch.setattr(sessions, "validate", counting_async_validate)
+    else:
+        validate = sessions.validate
+
+        def counting_validate(token: str) -> Identity:
+            calls.append(token)
+            return validate(token)
+
+        monkeypatch.setattr(sessions, "validate", counting_validate)
 
     app.client.get("/both", headers=bearer(app.editor_token))
 
@@ -485,38 +551,49 @@ def test_policy_denial_without_handler_is_a_server_error() -> None:
 @dataclass(frozen=True)
 class SessionApp:
     client: TestClient
-    sessions: SessionManager
+    sessions: SessionManager | AsyncSessionManager
     clock: FakeTime
     token: str
 
+    def revoke(self, token: str) -> None:
+        _revoke_session(self.sessions, token)
 
-def _session_app(*, with_handlers: bool) -> SessionApp:
+
+def _session_app(*, with_handlers: bool, mode: str = "sync") -> SessionApp:
     """Build an app whose route validates a session token itself."""
     clock = FakeTime()
-    sessions = SessionManager(
-        store=InMemorySessionStore(),
-        validity=timedelta(hours=1),
-        clock=clock,
-    )
+    sessions = _session_manager(mode, clock)
     fastapi_app = FastAPI()
     if with_handlers:
         add_exception_handlers(fastapi_app)
 
-    @fastapi_app.get("/validate")
-    def validate_token(token: str) -> dict[str, str]:
-        identity = sessions.validate(token)
-        return {"id": identity.id, "username": identity.username}
+    if isinstance(sessions, AsyncSessionManager):
+        async_sessions = sessions
+
+        @fastapi_app.get("/validate")
+        async def async_validate_token(token: str) -> dict[str, str]:
+            identity = await async_sessions.validate(token)
+            return {"id": identity.id, "username": identity.username}
+
+    else:
+        sync_sessions = sessions
+
+        @fastapi_app.get("/validate")
+        def validate_token(token: str) -> dict[str, str]:
+            identity = sync_sessions.validate(token)
+            return {"id": identity.id, "username": identity.username}
 
     return SessionApp(
         client=TestClient(fastapi_app, raise_server_exceptions=False),
         sessions=sessions,
         clock=clock,
-        token=sessions.create(Identity(id="1", username="alice")),
+        token=_create_session(sessions, Identity(id="1", username="alice")),
     )
 
 
-def test_invalid_session_handler_returns_401() -> None:
-    session_app = _session_app(with_handlers=True)
+@pytest.mark.parametrize("mode", MODES)
+def test_invalid_session_handler_returns_401(mode: str) -> None:
+    session_app = _session_app(with_handlers=True, mode=mode)
 
     response = session_app.client.get("/validate", params={"token": "not-a-real-token"})
 
@@ -527,8 +604,9 @@ def test_invalid_session_handler_returns_401() -> None:
     )
 
 
-def test_invalid_session_handler_handles_expired_tokens() -> None:
-    session_app = _session_app(with_handlers=True)
+@pytest.mark.parametrize("mode", MODES)
+def test_invalid_session_handler_handles_expired_tokens(mode: str) -> None:
+    session_app = _session_app(with_handlers=True, mode=mode)
     session_app.clock.now += timedelta(hours=2)
 
     response = session_app.client.get("/validate", params={"token": session_app.token})
@@ -540,9 +618,10 @@ def test_invalid_session_handler_handles_expired_tokens() -> None:
     )
 
 
-def test_invalid_session_handler_handles_revoked_tokens() -> None:
-    session_app = _session_app(with_handlers=True)
-    session_app.sessions.revoke(session_app.token)
+@pytest.mark.parametrize("mode", MODES)
+def test_invalid_session_handler_handles_revoked_tokens(mode: str) -> None:
+    session_app = _session_app(with_handlers=True, mode=mode)
+    session_app.revoke(session_app.token)
 
     response = session_app.client.get("/validate", params={"token": session_app.token})
 
@@ -554,7 +633,7 @@ def test_invalid_session_handler_handles_revoked_tokens() -> None:
 
 
 def test_invalid_session_handler_matches_current_identity_response(app: App) -> None:
-    handler_response = _session_app(with_handlers=True).client.get(
+    handler_response = _session_app(with_handlers=True, mode=app.mode).client.get(
         "/validate",
         params={"token": "not-a-real-token"},
     )
@@ -567,8 +646,9 @@ def test_invalid_session_handler_matches_current_identity_response(app: App) -> 
     )
 
 
-def test_invalid_session_handler_allows_valid_tokens() -> None:
-    session_app = _session_app(with_handlers=True)
+@pytest.mark.parametrize("mode", MODES)
+def test_invalid_session_handler_allows_valid_tokens(mode: str) -> None:
+    session_app = _session_app(with_handlers=True, mode=mode)
 
     response = session_app.client.get("/validate", params={"token": session_app.token})
 
@@ -576,8 +656,9 @@ def test_invalid_session_handler_allows_valid_tokens() -> None:
     assert response.json() == {"id": "1", "username": "alice"}
 
 
-def test_invalid_session_without_handler_is_a_server_error() -> None:
-    session_app = _session_app(with_handlers=False)
+@pytest.mark.parametrize("mode", MODES)
+def test_invalid_session_without_handler_is_a_server_error(mode: str) -> None:
+    session_app = _session_app(with_handlers=False, mode=mode)
 
     response = session_app.client.get("/validate", params={"token": "not-a-real-token"})
 
@@ -592,3 +673,67 @@ def test_exception_handler_does_not_affect_other_masoon_errors(path: str) -> Non
 
     assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
     assert "www-authenticate" not in response.headers
+
+
+# Sync and async modes
+
+
+def test_dependencies_are_async_only_with_async_managers(app: App) -> None:
+    is_async = app.mode == "async"
+
+    assert inspect.iscoroutinefunction(app.masoon.current_identity) is is_async
+    assert inspect.iscoroutinefunction(app.masoon.current_token) is is_async
+    assert inspect.iscoroutinefunction(app.masoon.require_permission("posts:edit")) is is_async
+
+
+@pytest.mark.parametrize(
+    ("session_mode", "authorizer_mode"),
+    [("sync", "async"), ("async", "sync")],
+)
+def test_mixed_sync_and_async_setups(session_mode: str, authorizer_mode: str) -> None:
+    mixed = _build_app(session_mode, authorizer_mode)
+
+    allowed = mixed.client.get("/posts/edit", headers=bearer(mixed.editor_token))
+    forbidden = mixed.client.get("/posts/edit", headers=bearer(mixed.viewer_token))
+    missing = mixed.client.get("/posts/edit")
+
+    assert allowed.status_code == 200
+    assert allowed.json() == {"id": "1"}
+    assert forbidden.status_code == 403
+    assert forbidden.json() == {"detail": "Forbidden"}
+    assert_not_authenticated(
+        missing.status_code,
+        missing.json(),
+        missing.headers.get("WWW-Authenticate"),
+    )
+    assert inspect.iscoroutinefunction(mixed.masoon.current_identity) is (session_mode == "async")
+    assert inspect.iscoroutinefunction(mixed.masoon.require_permission("posts:edit")) is (
+        authorizer_mode == "async"
+    )
+
+
+def test_exception_handler_works_with_awaited_authorizer_in_async_route() -> None:
+    authorizer = _authorizer("async")
+    assert isinstance(authorizer, AsyncAuthorizer)
+    fastapi_app = FastAPI()
+    add_exception_handlers(fastapi_app)
+
+    @fastapi_app.get("/users/{user_id}/posts/delete")
+    async def delete_posts(user_id: str) -> dict[str, str]:
+        await authorizer.require(Identity(id=user_id, username="someone"), "posts:delete")
+        return {"id": user_id}
+
+    @fastapi_app.get("/users/{user_id}/posts/edit")
+    async def edit_posts(user_id: str) -> dict[str, str]:
+        await authorizer.require(Identity(id=user_id, username="someone"), "posts:edit")
+        return {"id": user_id}
+
+    client = TestClient(fastapi_app, raise_server_exceptions=False)
+
+    denied = client.get("/users/1/posts/delete")
+    allowed = client.get("/users/1/posts/edit")
+
+    assert denied.status_code == status.HTTP_403_FORBIDDEN
+    assert denied.json() == {"detail": "Forbidden"}
+    assert "posts:delete" not in denied.text
+    assert allowed.status_code == status.HTTP_200_OK
