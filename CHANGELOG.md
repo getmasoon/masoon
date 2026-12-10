@@ -8,6 +8,26 @@ is below 1.0.0, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-11
+
+### Added
+
+- Flask integration in `masoon.contrib.flask`, available with the `flask` extra:
+  `pip install 'masoon[flask]'`.
+- `MasoonFlask` with `login_required` and `require_permission(permission)` decorators, and
+  `current_identity` and `current_token` for protected views. Register it with
+  `init_app(app)` or `MasoonFlask(..., app=app)`.
+- The Flask integration returns the same 401 and 403 responses as the FastAPI integration
+  and reads the session token by the same rules. After registration, a
+  `PermissionDeniedError` or `InvalidSessionError` raised inside a view returns 403 or 401
+  instead of 500.
+- `async def` views can be protected; this needs Flask's `async` extra.
+
+### Changed
+
+- The FastAPI and Flask integrations build their error responses from one shared module,
+  so both always return identical responses.
+
 ## [0.7.0] - 2026-12-05
 
 ### Added

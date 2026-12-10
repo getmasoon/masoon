@@ -19,6 +19,8 @@ Framework-agnostic authentication and authorization for Python.
 - **Argon2 password hashing** with secure defaults (optional extra).
 - **FastAPI integration**: protect routes with a login or a permission check in one line
   (optional extra).
+- **Flask integration**: protect views with `login_required` and `require_permission`
+  decorators (optional extra).
 - **Async support**: async versions of the authenticator, session manager, and authorizer
   for async database drivers. Password hashing runs in a worker thread, so it never blocks
   the event loop.
@@ -30,8 +32,7 @@ Framework-agnostic authentication and authorization for Python.
 
 **Planned**
 
-- Async support in the FastAPI integration.
-- Integrations for Django and Flask.
+- Django integration.
 
 ## Installation
 
@@ -51,11 +52,12 @@ uv add 'masoon[argon2]'
 Installing plain `masoon` gives you the core only. You then need to provide your own
 password hasher.
 
-To use the FastAPI integration, add the `fastapi` extra. You can install several extras at
-once:
+To use the FastAPI or Flask integration, add the `fastapi` or `flask` extra. You can
+install several extras at once:
 
 ```bash
 pip install 'masoon[argon2,fastapi]'
+pip install 'masoon[argon2,flask]'
 ```
 
 ## Quick start
@@ -590,6 +592,125 @@ an `AsyncSessionManager` with a synchronous `Authorizer`.
 `add_exception_handlers` works the same way in async routes: an `InvalidSessionError` from
 `await sessions.validate(...)` returns 401, and a `PermissionDeniedError` from
 `await authorizer.require(...)` returns 403.
+
+## Flask
+
+The `flask` extra adds `MasoonFlask`, which protects Flask views with decorators. Create it
+once with your `SessionManager` and, if your views check permissions, your `Authorizer`,
+then register it with your application.
+
+```python
+from datetime import timedelta
+
+from flask import Flask, Response, request
+
+from masoon import (
+    Argon2PasswordHasher,
+    Authenticator,
+    Authorizer,
+    InMemoryRoleAssignmentStore,
+    InMemorySessionStore,
+    InMemoryUserStore,
+    InvalidCredentialsError,
+    Role,
+    SessionManager,
+    StoredUser,
+)
+from masoon.contrib.flask import MasoonFlask
+
+hasher = Argon2PasswordHasher()
+users = InMemoryUserStore()
+users.add(
+    StoredUser(
+        id="1",
+        username="alice",
+        hashed_password=hasher.hash_password(password="correct horse battery staple"),
+    ),
+)
+
+assignments = InMemoryRoleAssignmentStore()
+assignments.assign(user_id="1", role_name="editor")
+
+authenticator = Authenticator(store=users, hasher=hasher)
+sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(days=1))
+authorizer = Authorizer(
+    roles=[Role(name="editor", permissions=frozenset({"posts:read", "posts:edit"}))],
+    assignments=assignments,
+)
+
+app = Flask(__name__)
+masoon = MasoonFlask(sessions, authorizer, app=app)
+
+
+@app.post("/login")
+def login() -> tuple[dict[str, str], int]:
+    data = request.get_json(silent=True) or {}
+    try:
+        identity = authenticator.authenticate(
+            username=str(data.get("username", "")),
+            password=str(data.get("password", "")),
+        )
+    except InvalidCredentialsError:
+        return {"detail": "Invalid username or password"}, 401
+    return {"access_token": sessions.create(identity), "token_type": "bearer"}, 200
+
+
+# Works whether the token was sent in the header or in the cookie.
+@app.post("/logout")
+@masoon.login_required
+def logout() -> Response:
+    sessions.revoke(masoon.current_token)
+    response = Response(status=204)
+    response.delete_cookie(masoon.cookie_name)
+    return response
+
+
+# Any logged-in user.
+@app.get("/me")
+@masoon.login_required
+def me() -> dict[str, str]:
+    identity = masoon.current_identity
+    return {"id": identity.id, "username": identity.username}
+
+
+# Only users with the posts:edit permission.
+@app.put("/posts/<int:post_id>")
+@masoon.require_permission("posts:edit")
+def edit_post(post_id: int) -> dict[str, str]:
+    return {"edited": str(post_id), "by": masoon.current_identity.username}
+```
+
+Put the route decorator, such as `@app.get`, above the Masoon decorator.
+
+How the integration works:
+
+- **Same behavior as the FastAPI integration.** The token is read from the
+  `Authorization: Bearer` header, or from a cookie named `session` if there is no bearer
+  header. Change the name with `MasoonFlask(sessions, authorizer, cookie_name="...")`.
+  Responses are identical: 401 with `{"detail": "Not authenticated"}` and a
+  `WWW-Authenticate: Bearer` header for every authentication failure, and 403 with
+  `{"detail": "Forbidden"}` for every permission failure.
+- **Inside a protected view**, `masoon.current_identity` and `masoon.current_token` give the
+  identity and the session token of the request. Using them in a view without
+  `login_required` or `require_permission` raises `RuntimeError`.
+- **One check per request.** The token is validated only once, even if a view uses both
+  decorators.
+- **Errors raised inside views.** After registration, a `PermissionDeniedError` raised in a
+  view, for example by `enforce`, returns the 403 response, and an `InvalidSessionError`,
+  for example from calling `sessions.validate` yourself, returns the 401 response. Without
+  registration, the decorators still work, but these errors return 500.
+- **Application factories.** Leave out `app=` and call `masoon.init_app(app)` inside your
+  factory instead.
+- **Sync only.** `MasoonFlask` accepts `SessionManager` and `Authorizer`, and raises
+  `TypeError` for their async versions: Flask runs each `async` view in its own event loop,
+  which does not work with async database connections. You can still protect `async def`
+  views, which needs Flask's async extra: `pip install 'flask[async]'`.
+
+As with FastAPI, if you store the token in a cookie, set it with `httponly=True`,
+`secure=True`, and `samesite="Lax"`.
+
+`MasoonFlask` is imported from `masoon.contrib.flask`, not from `masoon`, so that
+`import masoon` keeps working without Flask installed.
 
 ## Async
 

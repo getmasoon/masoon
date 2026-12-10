@@ -12,6 +12,7 @@ wheels/
 # Tool caches
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
 
 # Test coverage
 .coverage

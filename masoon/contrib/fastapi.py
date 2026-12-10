@@ -8,38 +8,46 @@ from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyCookie, HTTPAuthorizationCredentials, HTTPBearer
 
 from masoon.authn.sessions import AsyncSessionManager, SessionManager
 from masoon.authz.rbac import AsyncAuthorizer, Authorizer
+from masoon.contrib._http import FORBIDDEN, NOT_AUTHENTICATED, ErrorResponse
 from masoon.errors import InvalidSessionError, PermissionDeniedError
 from masoon.types import Identity
-
-_FORBIDDEN_DETAIL = "Forbidden"
-_NOT_AUTHENTICATED_DETAIL = "Not authenticated"
-_WWW_AUTHENTICATE = "Bearer"
 
 type _IdentityDependency = Callable[..., Identity] | Callable[..., Awaitable[Identity]]
 type _TokenDependency = Callable[..., str] | Callable[..., Awaitable[str]]
 
 
+def _http_exception(response: ErrorResponse) -> HTTPException:
+    """Return an ``HTTPException`` that produces the given error response."""
+    return HTTPException(
+        status_code=response.status_code,
+        detail=response.detail,
+        headers=dict(response.headers) or None,
+    )
+
+
+def _json_response(response: ErrorResponse) -> JSONResponse:
+    """Return a ``JSONResponse`` with the given error response."""
+    return JSONResponse(
+        status_code=response.status_code,
+        content=response.body,
+        headers=dict(response.headers),
+    )
+
+
 def _not_authenticated() -> HTTPException:
     """Return the 401 error used for every authentication failure."""
-    return HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail=_NOT_AUTHENTICATED_DETAIL,
-        headers={"WWW-Authenticate": _WWW_AUTHENTICATE},
-    )
+    return _http_exception(NOT_AUTHENTICATED)
 
 
 def _forbidden() -> HTTPException:
     """Return the 403 error used for every permission failure."""
-    return HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail=_FORBIDDEN_DETAIL,
-    )
+    return _http_exception(FORBIDDEN)
 
 
 def _token_from(credentials: HTTPAuthorizationCredentials | None, cookie_token: str | None) -> str:
@@ -297,19 +305,12 @@ class MasoonFastAPI:
 
 async def _permission_denied_handler(_request: Request, _exc: Exception) -> JSONResponse:
     """Return the 403 response used when a permission or policy check fails."""
-    return JSONResponse(
-        status_code=status.HTTP_403_FORBIDDEN,
-        content={"detail": _FORBIDDEN_DETAIL},
-    )
+    return _json_response(FORBIDDEN)
 
 
 async def _invalid_session_handler(_request: Request, _exc: Exception) -> JSONResponse:
     """Return the 401 response used when a session token is not valid."""
-    return JSONResponse(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        content={"detail": _NOT_AUTHENTICATED_DETAIL},
-        headers={"WWW-Authenticate": _WWW_AUTHENTICATE},
-    )
+    return _json_response(NOT_AUTHENTICATED)
 
 
 def add_exception_handlers(app: FastAPI) -> None:
