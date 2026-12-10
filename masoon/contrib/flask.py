@@ -13,7 +13,7 @@ from flask import Flask, Response, abort, g, jsonify, request
 
 from masoon.authn.sessions import AsyncSessionManager, SessionManager
 from masoon.authz.rbac import AsyncAuthorizer, Authorizer
-from masoon.contrib._http import FORBIDDEN, NOT_AUTHENTICATED, ErrorResponse
+from masoon.contrib._http import FORBIDDEN, NOT_AUTHENTICATED, ErrorResponse, bearer_token
 from masoon.errors import InvalidSessionError, PermissionDeniedError
 from masoon.types import Identity
 
@@ -34,22 +34,6 @@ def _json_response(response: ErrorResponse) -> Response:
     flask_response.status_code = response.status_code
     flask_response.headers.update(response.headers)
     return flask_response
-
-
-def _bearer_token(authorization: str | None) -> str | None:
-    """Return the token from an ``Authorization: Bearer <token>`` header, if there is one.
-
-    This follows the same rules as FastAPI's ``HTTPBearer``, so both integrations treat
-    every header the same way: the scheme is case-insensitive, and a header with another
-    scheme, such as ``Basic``, or without a token is ignored.
-    """
-    if not authorization:
-        return None
-    scheme, _, credentials = authorization.partition(" ")
-    credentials = credentials.strip()
-    if not scheme or not credentials or scheme.lower() != "bearer":
-        return None
-    return credentials
 
 
 class MasoonFlask:
@@ -231,7 +215,7 @@ class MasoonFlask:
         if session is not None:
             return session.identity
 
-        token = _bearer_token(request.headers.get("Authorization"))
+        token = bearer_token(request.headers.get("Authorization"))
         if token is None:
             token = request.cookies.get(self._cookie_name) or None
         if token is None:

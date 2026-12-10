@@ -1,7 +1,7 @@
-"""Define the error responses shared by Masoon's web framework integrations.
+"""Define the request parsing and error responses shared by Masoon's web framework integrations.
 
-This module must not import any web framework, so that every integration can use it
-and all of them return exactly the same responses.
+This module must not import any web framework, so that every integration can use it,
+reads session tokens by the same rules, and returns exactly the same responses.
 """
 
 from dataclasses import dataclass
@@ -37,3 +37,19 @@ FORBIDDEN: Final = ErrorResponse(
     headers=MappingProxyType({}),
 )
 """The response for every permission or policy failure."""
+
+
+def bearer_token(authorization: str | None) -> str | None:
+    """Return the token from an ``Authorization: Bearer <token>`` header, if there is one.
+
+    This follows the same rules as FastAPI's ``HTTPBearer``, so every integration treats
+    every header the same way: the scheme is case-insensitive, and a header with another
+    scheme, such as ``Basic``, or without a token is ignored.
+    """
+    if not authorization:
+        return None
+    scheme, _, credentials = authorization.partition(" ")
+    credentials = credentials.strip()
+    if not scheme or not credentials or scheme.lower() != "bearer":
+        return None
+    return credentials
