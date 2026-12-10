@@ -94,6 +94,15 @@ wheels = [
 ]
 
 [[package]]
+name = "asgiref"
+version = "3.13.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/6b/90/f5fce14e95fccf53b58e8e2c47cd84d40d105d64073ae1ac75166db150e0/asgiref-3.13.0.tar.gz", hash = "sha256:034cc8cbf72d00553b4be256703ac545120b4e50af13b49dec99da899aeeecb4", size = 52941, upload-time = "2026-10-23T08:13:14.715Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2e/b0/ec211e1f7966247cb6469158d856bac9aa4c2fe13621bd6a352e4f850453/asgiref-3.13.0-py3-none-any.whl", hash = "sha256:f9596a2434512686473d50f96ff6207fbba49ae1a785dfac614df4aeb085674d", size = 27593, upload-time = "2026-10-23T08:13:13.394Z" },
+]
+
+[[package]]
 name = "blinker"
 version = "1.9.0"
 source = { registry = "https://pypi.org/simple" }
@@ -493,6 +502,7 @@ flask = [
 [package.dev-dependencies]
 dev = [
     { name = "argon2-cffi" },
+    { name = "asgiref" },
     { name = "fastapi" },
     { name = "flask" },
     { name = "httpx" },
@@ -516,6 +526,7 @@ provides-extras = ["argon2", "fastapi", "flask"]
 [package.metadata.requires-dev]
 dev = [
     { name = "argon2-cffi", specifier = ">=25.1.0" },
+    { name = "asgiref", specifier = ">=3.13.0" },
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "flask", specifier = ">=3.0" },
     { name = "httpx", specifier = ">=0.28.1" },

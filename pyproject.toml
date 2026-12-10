@@ -53,6 +53,7 @@ module-root = ""
 [dependency-groups]
 dev = [
     "argon2-cffi>=25.1.0",
+    "asgiref>=3.13.0",
     "fastapi>=0.115.0",
     "flask>=3.0",
     "httpx>=0.28.1",
