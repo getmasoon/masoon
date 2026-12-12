@@ -56,3 +56,11 @@ class UserAlreadyExistsError(MasoonError):
         """Initialize the exception with the conflicting username."""
         self.username = username
         super().__init__(f"User '{username}' already exists.")
+
+
+class InvalidHashError(MasoonError):
+    """Raised when a stored password hash is malformed or uses unsafe parameters.
+
+    This points to corrupted or tampered data, not to a wrong password. The message
+    describes the problem but never contains the hash itself.
+    """
