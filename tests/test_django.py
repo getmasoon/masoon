@@ -271,10 +271,21 @@ class App:
 
 
 @contextlib.contextmanager
-def _build_app(view_mode: str, session_mode: str, authorizer_mode: str) -> Generator[App]:
+def _build_app(
+    view_mode: str,
+    session_mode: str,
+    authorizer_mode: str,
+    *,
+    use_cookie: bool = True,
+) -> Generator[App]:
     clock = FakeTime()
     sessions = _sessions(session_mode, clock)
-    masoon = MasoonDjango(sessions, _authorizer(authorizer_mode), cookie_name=COOKIE_NAME)
+    masoon = MasoonDjango(
+        sessions,
+        _authorizer(authorizer_mode),
+        cookie_name=COOKIE_NAME,
+        use_cookie=use_cookie,
+    )
     views = _async_views if view_mode == "async" else _sync_views
 
     with override_settings(ROOT_URLCONF=_urlconf(views(masoon, sessions))):
@@ -773,3 +784,45 @@ def test_responses_match_flask_and_fastapi(
         == flask_response.headers.get("WWW-Authenticate")
         == fastapi_response.headers.get("WWW-Authenticate")
     )
+
+
+def test_sync_authorizer_runs_outside_the_event_loop_in_async_views(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _build_app("async", "sync", "sync") as app:
+        require = Authorizer.require
+        threads: list[int] = []
+
+        def recording_require(self: Authorizer, identity: Identity, permission: str) -> None:
+            threads.append(threading.get_ident())
+            require(self, identity, permission)
+
+        monkeypatch.setattr(Authorizer, "require", recording_require)
+
+        async def request_in_event_loop() -> int:
+            await AsyncClient().get("/posts/edit", headers=bearer(app.editor_token))
+            return threading.get_ident()
+
+        loop_thread = async_to_sync(request_in_event_loop)()
+
+        assert threads
+        assert loop_thread not in threads
+
+
+# Bearer-only mode
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_cookie_is_ignored_when_use_cookie_is_false(mode: str) -> None:
+    with _build_app(mode, mode, mode, use_cookie=False) as app:
+        app.client.cookies[COOKIE_NAME] = app.editor_token
+
+        assert_not_authenticated(app.client.get("/me"))
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_bearer_header_works_when_use_cookie_is_false(mode: str) -> None:
+    with _build_app(mode, mode, mode, use_cookie=False) as app:
+        response = app.client.get("/me", headers=bearer(app.editor_token))
+
+        assert response.status_code == 200

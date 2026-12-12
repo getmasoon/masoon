@@ -90,10 +90,15 @@ class App:
         _revoke_session(self.sessions, token)
 
 
-def _build_app(session_mode: str, authorizer_mode: str) -> App:
+def _build_app(session_mode: str, authorizer_mode: str, *, use_cookie: bool = True) -> App:
     clock = FakeTime()
     sessions = _session_manager(session_mode, clock)
-    masoon = MasoonFastAPI(sessions, _authorizer(authorizer_mode), cookie_name=COOKIE_NAME)
+    masoon = MasoonFastAPI(
+        sessions,
+        _authorizer(authorizer_mode),
+        cookie_name=COOKIE_NAME,
+        use_cookie=use_cookie,
+    )
     fastapi_app = FastAPI()
 
     @fastapi_app.get("/me")
@@ -737,3 +742,38 @@ def test_exception_handler_works_with_awaited_authorizer_in_async_route() -> Non
     assert denied.json() == {"detail": "Forbidden"}
     assert "posts:delete" not in denied.text
     assert allowed.status_code == status.HTTP_200_OK
+
+
+# Bearer-only mode
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_cookie_is_ignored_when_use_cookie_is_false(mode: str) -> None:
+    bearer_only = _build_app(mode, mode, use_cookie=False)
+    bearer_only.client.cookies.set(COOKIE_NAME, bearer_only.editor_token)
+
+    response = bearer_only.client.get("/me")
+
+    assert_not_authenticated(
+        response.status_code,
+        response.json(),
+        response.headers.get("WWW-Authenticate"),
+    )
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_bearer_header_works_when_use_cookie_is_false(mode: str) -> None:
+    bearer_only = _build_app(mode, mode, use_cookie=False)
+
+    response = bearer_only.client.get("/me", headers=bearer(bearer_only.editor_token))
+
+    assert response.status_code == 200
+    assert response.json()["id"] == "1"
+
+
+def test_openapi_documents_only_the_bearer_header_when_use_cookie_is_false() -> None:
+    bearer_only = _build_app("sync", "sync", use_cookie=False)
+
+    schemes = bearer_only.client.get("/openapi.json").json()["components"]["securitySchemes"]
+
+    assert set(schemes) == {"HTTPBearer"}
