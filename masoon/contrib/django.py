@@ -53,8 +53,9 @@ class MasoonDjango:
     ``current_token(request)`` give the identity and the session token of the request.
 
     The session token is read from the ``Authorization: Bearer <token>`` header, or
-    from a cookie if there is no bearer header. The token is validated only once per
-    request. Responses are the same as those of the FastAPI and Flask integrations.
+    from a cookie if there is no bearer header and ``use_cookie`` is ``True``. The token
+    is validated only once per request. Responses are the same as those of the FastAPI
+    and Flask integrations.
 
     Both the synchronous and the async session managers and authorizers are supported.
     Async views can use either: synchronous managers are called in a worker thread so
@@ -67,6 +68,7 @@ class MasoonDjango:
         authorizer: Authorizer | AsyncAuthorizer | None = None,
         *,
         cookie_name: str = "session",
+        use_cookie: bool = True,
     ) -> None:
         """Initialize the integration.
 
@@ -77,11 +79,16 @@ class MasoonDjango:
                 ``Authorizer`` or ``AsyncAuthorizer``. Only needed if your views check
                 permissions.
             cookie_name: The name of the cookie that holds the session token.
+            use_cookie: Whether to read the session token from the cookie when there
+                is no bearer header. Set it to ``False`` to accept only the
+                ``Authorization: Bearer`` header, for example for an API whose views
+                are exempt from CSRF protection.
 
         """
         self._sessions = sessions
         self._authorizer = authorizer
         self._cookie_name = cookie_name
+        self._use_cookie = use_cookie
         self._request_attr = f"_masoon_session_{id(self)}"
 
     @property
@@ -191,7 +198,7 @@ class MasoonDjango:
     def _token(self, request: HttpRequest) -> str | None:
         """Return the session token of the request: the bearer header first, then the cookie."""
         token = bearer_token(request.headers.get("Authorization"))
-        if token is None:
+        if token is None and self._use_cookie:
             token = request.COOKIES.get(self._cookie_name) or None
         return token
 

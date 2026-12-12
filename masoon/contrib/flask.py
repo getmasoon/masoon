@@ -51,8 +51,9 @@ class MasoonFlask:
     identity and the session token of the request.
 
     The session token is read from the ``Authorization: Bearer <token>`` header, or
-    from a cookie if there is no bearer header. The token is validated only once per
-    request. Responses are the same as those of the FastAPI integration.
+    from a cookie if there is no bearer header and ``use_cookie`` is ``True``. The token
+    is validated only once per request. Responses are the same as those of the FastAPI
+    integration.
 
     Only the synchronous ``SessionManager`` and ``Authorizer`` are supported. Flask runs
     each ``async`` view in its own event loop, which does not work with async database
@@ -65,6 +66,7 @@ class MasoonFlask:
         authorizer: Authorizer | None = None,
         *,
         cookie_name: str = "session",
+        use_cookie: bool = True,
         app: Flask | None = None,
     ) -> None:
         """Initialize the integration.
@@ -74,6 +76,10 @@ class MasoonFlask:
             authorizer: The authorizer used by ``require_permission``. Only needed if
                 your views check permissions.
             cookie_name: The name of the cookie that holds the session token.
+            use_cookie: Whether to read the session token from the cookie when there
+                is no bearer header. Set it to ``False`` to accept only the
+                ``Authorization: Bearer`` header, for example for an API whose views
+                are exempt from CSRF protection.
             app: The Flask application. If given, ``init_app`` is called with it.
                 Leave it out when you use an application factory, and call
                 ``init_app`` later.
@@ -96,6 +102,7 @@ class MasoonFlask:
         self._sessions = sessions
         self._authorizer = authorizer
         self._cookie_name = cookie_name
+        self._use_cookie = use_cookie
         self._g_key = f"_masoon_session_{id(self)}"
 
         if app is not None:
@@ -216,7 +223,7 @@ class MasoonFlask:
             return session.identity
 
         token = bearer_token(request.headers.get("Authorization"))
-        if token is None:
+        if token is None and self._use_cookie:
             token = request.cookies.get(self._cookie_name) or None
         if token is None:
             abort(_json_response(NOT_AUTHENTICATED))
