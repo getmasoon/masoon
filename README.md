@@ -21,6 +21,8 @@ Framework-agnostic authentication and authorization for Python.
   (optional extra).
 - **Flask integration**: protect views with `login_required` and `require_permission`
   decorators (optional extra).
+- **Django integration**: the same decorators for Django views, sync or async, plus a
+  middleware for errors raised inside views (optional extra).
 - **Async support**: async versions of the authenticator, session manager, and authorizer
   for async database drivers. Password hashing runs in a worker thread, so it never blocks
   the event loop.
@@ -32,7 +34,7 @@ Framework-agnostic authentication and authorization for Python.
 
 **Planned**
 
-- Django integration.
+- A documentation site.
 
 ## Installation
 
@@ -52,12 +54,13 @@ uv add 'masoon[argon2]'
 Installing plain `masoon` gives you the core only. You then need to provide your own
 password hasher.
 
-To use the FastAPI or Flask integration, add the `fastapi` or `flask` extra. You can
+To use a web framework integration, add the `fastapi`, `flask`, or `django` extra. You can
 install several extras at once:
 
 ```bash
 pip install 'masoon[argon2,fastapi]'
 pip install 'masoon[argon2,flask]'
+pip install 'masoon[argon2,django]'
 ```
 
 ## Quick start
@@ -405,8 +408,9 @@ How the integration works:
 
 - **Where the token comes from.** The token is read from the `Authorization: Bearer`
   header. If there is no bearer header, it is read from a cookie named `session`. Change
-  the name with `MasoonFastAPI(sessions, authorizer, cookie_name="...")`. If a bearer
-  header is present but invalid, the request is rejected; the cookie is not used instead.
+  the name with `MasoonFastAPI(sessions, authorizer, cookie_name="...")`, or accept only
+  the bearer header with `use_cookie=False`. If a bearer header is present but invalid,
+  the request is rejected; the cookie is not used instead.
 - **401 Unauthorized.** A missing, invalid, expired, or revoked token always returns the
   same response, `{"detail": "Not authenticated"}`, with a `WWW-Authenticate: Bearer`
   header. The client cannot tell why the token was rejected.
@@ -686,7 +690,8 @@ How the integration works:
 
 - **Same behavior as the FastAPI integration.** The token is read from the
   `Authorization: Bearer` header, or from a cookie named `session` if there is no bearer
-  header. Change the name with `MasoonFlask(sessions, authorizer, cookie_name="...")`.
+  header. Change the name with `MasoonFlask(sessions, authorizer, cookie_name="...")`,
+  or accept only the bearer header with `use_cookie=False`.
   Responses are identical: 401 with `{"detail": "Not authenticated"}` and a
   `WWW-Authenticate: Bearer` header for every authentication failure, and 403 with
   `{"detail": "Forbidden"}` for every permission failure.
@@ -711,6 +716,175 @@ As with FastAPI, if you store the token in a cookie, set it with `httponly=True`
 
 `MasoonFlask` is imported from `masoon.contrib.flask`, not from `masoon`, so that
 `import masoon` keeps working without Flask installed.
+
+## Django
+
+The `django` extra adds `MasoonDjango`, which protects Django views with decorators, and
+`MasoonMiddleware`, which turns Masoon errors raised inside views into responses. It needs
+Django 5.2 or newer.
+
+Add the middleware to your settings:
+
+```python
+MIDDLEWARE = [
+    # ... Django's own middleware, including CsrfViewMiddleware ...
+    "masoon.contrib.django.MasoonMiddleware",
+]
+```
+
+Create one `MasoonDjango` for your project and decorate your views:
+
+```python
+import json
+from datetime import timedelta
+
+from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.urls import path
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_POST
+
+from masoon import (
+    Argon2PasswordHasher,
+    Authenticator,
+    Authorizer,
+    InMemoryRoleAssignmentStore,
+    InMemorySessionStore,
+    InMemoryUserStore,
+    InvalidCredentialsError,
+    Role,
+    SessionManager,
+    StoredUser,
+)
+from masoon.contrib.django import MasoonDjango
+
+hasher = Argon2PasswordHasher()
+users = InMemoryUserStore()
+users.add(
+    StoredUser(
+        id="1",
+        username="alice",
+        hashed_password=hasher.hash_password(password="correct horse battery staple"),
+    ),
+)
+
+assignments = InMemoryRoleAssignmentStore()
+assignments.assign(user_id="1", role_name="editor")
+
+authenticator = Authenticator(store=users, hasher=hasher)
+sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(days=1))
+authorizer = Authorizer(
+    roles=[Role(name="editor", permissions=frozenset({"posts:read", "posts:edit"}))],
+    assignments=assignments,
+)
+
+# This API only accepts bearer tokens. use_cookie=False makes Masoon ignore cookies, so
+# the views below can safely be exempt from CSRF protection. See "CSRF" below.
+masoon = MasoonDjango(sessions, authorizer, use_cookie=False)
+
+
+@csrf_exempt
+@require_POST
+def login(request: HttpRequest) -> HttpResponse:
+    data = json.loads(request.body or b"{}")
+    try:
+        identity = authenticator.authenticate(
+            username=str(data.get("username", "")),
+            password=str(data.get("password", "")),
+        )
+    except InvalidCredentialsError:
+        return JsonResponse({"detail": "Invalid username or password"}, status=401)
+    return JsonResponse({"access_token": sessions.create(identity), "token_type": "bearer"})
+
+
+@csrf_exempt
+@require_POST
+@masoon.login_required
+def logout(request: HttpRequest) -> HttpResponse:
+    sessions.revoke(masoon.current_token(request))
+    return HttpResponse(status=204)
+
+
+# Any logged-in user.
+@require_GET
+@masoon.login_required
+def me(request: HttpRequest) -> HttpResponse:
+    identity = masoon.current_identity(request)
+    return JsonResponse({"id": identity.id, "username": identity.username})
+
+
+# Only users with the posts:edit permission.
+@csrf_exempt
+@masoon.require_permission("posts:edit")
+def edit_post(request: HttpRequest, post_id: int) -> HttpResponse:
+    return JsonResponse({"edited": post_id, "by": masoon.current_identity(request).username})
+
+
+urlpatterns = [
+    path("login", login),
+    path("logout", logout),
+    path("me", me),
+    path("posts/<int:post_id>", edit_post),
+]
+```
+
+How the integration works:
+
+- **Same behavior as the FastAPI and Flask integrations.** The token is read from the
+  `Authorization: Bearer` header, or from a cookie named `session` if there is no bearer
+  header. Change the name with `MasoonDjango(sessions, authorizer, cookie_name="...")`,
+  or accept only the bearer header with `use_cookie=False`.
+  Responses are identical: 401 with `{"detail": "Not authenticated"}` and a
+  `WWW-Authenticate: Bearer` header for every authentication failure, and 403 with
+  `{"detail": "Forbidden"}` for every permission failure.
+- **Inside a protected view**, `masoon.current_identity(request)` and
+  `masoon.current_token(request)` give the identity and the session token of the request.
+  Using them in a view without `login_required` or `require_permission` raises
+  `RuntimeError`.
+- **One check per request.** The token is validated only once, even if a view uses both
+  decorators.
+- **Errors raised inside views.** With `MasoonMiddleware`, a `PermissionDeniedError`
+  raised in a view, for example by `enforce`, returns the 403 response, and an
+  `InvalidSessionError`, for example from calling `sessions.validate` yourself, returns the
+  401 response. Without the middleware, the decorators still work, but these errors return
+  500.
+- **Order of decorators.** Put Django's own decorators, such as `require_POST` or
+  `csrf_exempt`, above the Masoon decorator.
+
+### Async views
+
+Django runs `async def` views natively, so `MasoonDjango` accepts the async classes too:
+
+| View | `SessionManager`, `Authorizer` | `AsyncSessionManager`, `AsyncAuthorizer` |
+|---|---|---|
+| `async def` | Called in a worker thread, so they do not block the event loop | Awaited |
+| `def` | Called directly | `TypeError` when the view is decorated |
+
+A synchronous view cannot await, so combining it with an async session manager or
+authorizer fails when your code is loaded, not during a request.
+
+```python
+masoon = MasoonDjango(async_sessions, async_authorizer)
+
+
+@masoon.require_permission("posts:edit")
+async def edit_post(request: HttpRequest, post_id: int) -> HttpResponse:
+    return JsonResponse({"edited": post_id, "by": masoon.current_identity(request).username})
+```
+
+### CSRF
+
+Masoon's decorators never turn off Django's CSRF protection, and you should keep it on for
+any view that accepts the token from a cookie: browsers send cookies with every request,
+including requests started by other websites, and CSRF protection is what stops those.
+
+A token in the `Authorization` header cannot be sent by another website, so a view that
+accepts only bearer tokens can be marked `@csrf_exempt`. Create `MasoonDjango` with
+`use_cookie=False` before you do: Masoon then ignores cookies completely, so an exempt view
+can never be authenticated by a cookie, even if your application sets one later. With the
+default `use_cookie=True`, keep CSRF protection on.
+
+`MasoonDjango` and `MasoonMiddleware` are imported from `masoon.contrib.django`, not from
+`masoon`, so that `import masoon` keeps working without Django installed.
 
 ## Async
 
