@@ -8,6 +8,31 @@ is below 1.0.0, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-12
+
+### Added
+
+- Django integration in `masoon.contrib.django`, available with the `django` extra:
+  `pip install 'masoon[django]'`. It needs Django 5.2 or newer.
+- `MasoonDjango` with `login_required` and `require_permission(permission)` decorators, and
+  `current_identity(request)` and `current_token(request)` for protected views.
+- `MasoonDjango` supports synchronous and async views. Async views work with both the
+  synchronous and the async session managers and authorizers; synchronous managers are
+  called in a worker thread. A synchronous view with an async manager raises `TypeError`
+  when it is decorated.
+- `MasoonMiddleware`, which turns a `PermissionDeniedError` or `InvalidSessionError` raised
+  inside a view into the 403 or 401 response instead of a 500 error.
+- The Django integration returns the same responses as the FastAPI and Flask integrations
+  and reads the session token by the same rules. It never turns off Django's CSRF
+  protection.
+- `use_cookie=False` for `MasoonDjango`, `MasoonFlask`, and `MasoonFastAPI` accepts only the
+  `Authorization: Bearer` header and ignores cookies, so bearer-only views can safely be
+  exempt from CSRF protection. With FastAPI, `/docs` then shows only the bearer header.
+
+### Changed
+
+- The bearer token parsing is shared by all web framework integrations.
+
 ## [0.8.0] - 2026-12-11
 
 ### Added
@@ -157,7 +182,9 @@ is below 1.0.0, minor releases may include breaking changes.
 - A wrong password and an unknown username raise the same error and take about the same
   time, so attackers cannot discover which usernames exist.
 
-[Unreleased]: https://github.com/getmasoon/masoon/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/getmasoon/masoon/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/getmasoon/masoon/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/getmasoon/masoon/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/getmasoon/masoon/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/getmasoon/masoon/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/getmasoon/masoon/compare/v0.5.0...v0.5.1

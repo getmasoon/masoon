@@ -124,14 +124,19 @@ class App:
         return self.sessions.create(Identity(id=user_id, username=f"user-{user_id}"))
 
 
-def _build_app(*, init_app: bool = True) -> App:
+def _build_app(*, init_app: bool = True, use_cookie: bool = True) -> App:
     clock = FakeTime()
     sessions = SessionManager(
         store=InMemorySessionStore(),
         validity=timedelta(hours=1),
         clock=clock,
     )
-    masoon = MasoonFlask(sessions, _authorizer(), cookie_name=COOKIE_NAME)
+    masoon = MasoonFlask(
+        sessions,
+        _authorizer(),
+        cookie_name=COOKIE_NAME,
+        use_cookie=use_cookie,
+    )
     flask_app = Flask(__name__)
     if init_app:
         masoon.init_app(flask_app)
@@ -606,3 +611,21 @@ def test_responses_match_fastapi(
     assert flask_response.headers.get("WWW-Authenticate") == fastapi_response.headers.get(
         "WWW-Authenticate",
     )
+
+
+# Bearer-only mode
+
+
+def test_cookie_is_ignored_when_use_cookie_is_false() -> None:
+    bearer_only = _build_app(use_cookie=False)
+    bearer_only.client.set_cookie(COOKIE_NAME, bearer_only.editor_token)
+
+    assert_not_authenticated(bearer_only, "/me")
+
+
+def test_bearer_header_works_when_use_cookie_is_false() -> None:
+    bearer_only = _build_app(use_cookie=False)
+
+    response = bearer_only.client.get("/me", headers=bearer(bearer_only.editor_token))
+
+    assert response.status_code == 200

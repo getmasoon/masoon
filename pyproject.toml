@@ -1,6 +1,6 @@
 [project]
 name = "masoon"
-version = "0.8.0"
+version = "0.9.0"
 description = "Framework-agnostic authentication and authorization for Python."
 readme = "README.md"
 license = "Apache-2.0"
@@ -42,6 +42,9 @@ fastapi = [
 flask = [
     "flask>=3.0",
 ]
+django = [
+    "django>=5.2",
+]
 
 [build-system]
 requires = ["uv_build>=0.12.17,<0.13.0"]
@@ -54,6 +57,7 @@ module-root = ""
 dev = [
     "argon2-cffi>=25.1.0",
     "asgiref>=3.13.0",
+    "django>=5.2",
     "fastapi>=0.115.0",
     "flask>=3.0",
     "httpx>=0.28.1",

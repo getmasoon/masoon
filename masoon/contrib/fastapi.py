@@ -83,6 +83,13 @@ def _permission_errors() -> Generator[None]:
         raise _forbidden() from None
 
 
+def _no_cookie() -> None:
+    """Return no cookie token. Used when ``use_cookie`` is ``False``."""
+
+
+type _CookieDependency = APIKeyCookie | Callable[[], None]
+
+
 @dataclass(frozen=True, slots=True)
 class _Session:
     """Hold the validated session token and identity of a request."""
@@ -105,8 +112,9 @@ class MasoonFastAPI:
       the permission.
 
     The session token is read from the ``Authorization: Bearer <token>`` header, or
-    from a cookie if the header is not present. The token is validated only once per
-    request, even if a route uses several of these dependencies.
+    from a cookie if the header is not present and ``use_cookie`` is ``True``. The
+    token is validated only once per request, even if a route uses several of these
+    dependencies.
 
     Both the synchronous and the async session managers and authorizers are
     supported, in any combination. With async ones, the dependencies are ``async``
@@ -120,6 +128,7 @@ class MasoonFastAPI:
         authorizer: Authorizer | AsyncAuthorizer | None = None,
         *,
         cookie_name: str = "session",
+        use_cookie: bool = True,
     ) -> None:
         """Initialize the integration.
 
@@ -130,13 +139,19 @@ class MasoonFastAPI:
                 ``Authorizer`` or ``AsyncAuthorizer``. Only needed if your routes
                 check permissions.
             cookie_name: The name of the cookie that holds the session token.
+            use_cookie: Whether to read the session token from the cookie when there
+                is no bearer header. Set it to ``False`` to accept only the
+                ``Authorization: Bearer`` header, for example for an API whose views
+                are exempt from CSRF protection.
 
         """
         self._authorizer = authorizer
         self._cookie_name = cookie_name
 
         bearer = HTTPBearer(auto_error=False)
-        cookie = APIKeyCookie(name=cookie_name, auto_error=False)
+        cookie: _CookieDependency = (
+            APIKeyCookie(name=cookie_name, auto_error=False) if use_cookie else _no_cookie
+        )
 
         self.current_identity: _IdentityDependency
         self.current_token: _TokenDependency
@@ -150,7 +165,7 @@ class MasoonFastAPI:
         self,
         sessions: AsyncSessionManager,
         bearer: HTTPBearer,
-        cookie: APIKeyCookie,
+        cookie: _CookieDependency,
     ) -> None:
         """Create the session dependencies for an async session manager."""
 
@@ -200,7 +215,7 @@ class MasoonFastAPI:
         self,
         sessions: SessionManager,
         bearer: HTTPBearer,
-        cookie: APIKeyCookie,
+        cookie: _CookieDependency,
     ) -> None:
         """Create the session dependencies for a synchronous session manager."""
 
