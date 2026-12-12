@@ -490,14 +490,45 @@ def test_errors_inside_views_need_the_middleware(app: App) -> None:
     assert invalid.status_code == 500
 
 
-def test_decorators_work_without_the_middleware(app: App) -> None:
-    with override_settings(MIDDLEWARE=[]):
-        client = Client(raise_request_exception=False)
-        missing = client.get("/me")
-        forbidden = client.get("/posts/edit", headers=bearer(app.viewer_token))
+@pytest.mark.parametrize(
+    ("view_mode", "session_mode", "authorizer_mode"),
+    [
+        ("sync", "sync", "sync"),
+        ("async", "sync", "sync"),
+        ("async", "async", "async"),
+        ("async", "sync", "async"),
+        ("async", "async", "sync"),
+    ],
+)
+def test_decorators_work_without_the_middleware(
+    view_mode: str,
+    session_mode: str,
+    authorizer_mode: str,
+) -> None:
+    with _build_app(view_mode, session_mode, authorizer_mode) as app:
+        revoked = _create(app.sessions, Identity(id="1", username="apple"))
+        _revoke(app.sessions, revoked)
 
-    assert_not_authenticated(missing)
+        with override_settings(MIDDLEWARE=[]):
+            client = Client(raise_request_exception=False)
+            missing = client.get("/me")
+            invalid = client.get("/me", headers=bearer("not-a-real-token"))
+            revoked_response = client.get("/me", headers=bearer(revoked))
+            invalid_on_permission_view = client.get(
+                "/posts/edit",
+                headers=bearer("not-a-real-token"),
+            )
+            forbidden = client.get("/posts/edit", headers=bearer(app.viewer_token))
+            allowed = client.get("/posts/edit", headers=bearer(app.editor_token))
+
+            app.clock.now += timedelta(hours=2)
+            expired = client.get("/me", headers=bearer(app.editor_token))
+
+    for response in (missing, invalid, revoked_response, invalid_on_permission_view, expired):
+        assert_not_authenticated(response)
     assert forbidden.status_code == 403
+    assert body(forbidden) == FORBIDDEN
+    assert allowed.status_code == 200
 
 
 def test_middleware_ignores_other_exceptions() -> None:
