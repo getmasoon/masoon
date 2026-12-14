@@ -90,7 +90,7 @@ def test_any_password_round_trips(hasher: ScryptPasswordHasher, password: str) -
 def test_default_parameters_follow_owasp() -> None:
     hashed_password = ScryptPasswordHasher().hash_password(password=PASSWORD)
 
-    assert hashed_password.startswith("$scrypt$ln=17,r=8,p=1$")
+    assert hashed_password.startswith("$scrypt$ln=16,r=8,p=2$")
     assert ScryptPasswordHasher().verify_password(
         password=PASSWORD,
         hashed_password=hashed_password,
@@ -107,7 +107,7 @@ def test_hash_format(hasher: ScryptPasswordHasher) -> None:
 
     assert empty == ""
     assert scheme == "scrypt"
-    assert parameters == "ln=4,r=8,p=1"
+    assert parameters == "ln=4,r=8,p=2"
     assert "=" not in salt
     assert "=" not in key
     assert len(base64.b64decode(salt + "==")) == 16

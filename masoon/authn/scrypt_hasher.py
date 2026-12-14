@@ -6,7 +6,7 @@ the ``argon2`` extra, ``Argon2PasswordHasher`` is the stronger choice.
 
 Hashes are stored in this format, with the salt and the hash in base64 without padding::
 
-    $scrypt$ln=17,r=8,p=1$<salt>$<hash>
+    $scrypt$ln=16,r=8,p=2$<salt>$<hash>
 
 The cost parameters are stored with every hash, so hashes created with other parameters
 still verify after the defaults change.
@@ -112,8 +112,10 @@ def _derive(password: str, salt: bytes, cost: _Cost, length: int) -> bytes:
 class ScryptPasswordHasher:
     """Hash and verify passwords with scrypt, using only Python's standard library.
 
-    The defaults follow the OWASP recommendation for scrypt: N = 2^17 (``ln=17``),
-    ``r=8``, ``p=1``, which needs about 128 MiB of memory per hash.
+    The defaults are one of the equivalent settings OWASP recommends for scrypt:
+    N = 2^16 (``ln=16``), ``r=8``, ``p=2``. They are as strong as N = 2^17, ``r=8``,
+    ``p=1`` but need about 64 MiB of memory per hash instead of 128 MiB, so many logins
+    at the same time do not exhaust the server's memory.
 
     Lower the cost only in tests, to make them faster. Verification always uses the
     parameters stored in the hash, so changing them later does not break existing
@@ -123,9 +125,9 @@ class ScryptPasswordHasher:
     def __init__(
         self,
         *,
-        ln: int = 17,
+        ln: int = 16,
         r: int = 8,
-        p: int = 1,
+        p: int = 2,
         salt_bytes: int = 16,
         hash_bytes: int = 32,
     ) -> None:
