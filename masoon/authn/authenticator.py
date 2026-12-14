@@ -2,16 +2,36 @@
 
 import asyncio
 import secrets
+from typing import Final
 
 from masoon.authn.passwords import PasswordHasher
 from masoon.errors import InvalidCredentialsError
 from masoon.storage.protocols import AsyncUserStore, UserStore
 from masoon.types import Identity
 
+_PLACEHOLDER_PASSWORD: Final = secrets.token_urlsafe(32)
+"""Verified against the dummy hash when the submitted credentials cannot be used."""
+
 
 def _create_dummy_hash(hasher: PasswordHasher) -> str:
     """Return a hash of a random value, used to verify passwords for unknown users."""
     return hasher.hash_password(password=secrets.token_urlsafe(32))
+
+
+def _is_valid_text(*values: str) -> bool:
+    """Return whether every value can be encoded as UTF-8.
+
+    A string can contain lone surrogates, such as U+D800, for example when a JSON
+    request escapes one. They cannot be encoded as UTF-8, so password hashers and
+    databases fail on them. Such credentials can never match a stored user and are
+    treated as invalid.
+    """
+    try:
+        for value in values:
+            value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 class Authenticator:
@@ -31,10 +51,18 @@ class Authenticator:
         """Return the identity of the user if the credentials are valid.
 
         Raises:
-            InvalidCredentialsError: If the username does not exist or the
-                password is wrong. Both cases raise the same error.
+            InvalidCredentialsError: If the username does not exist, the password is
+                wrong, or either cannot be encoded as UTF-8. All cases raise the same
+                error.
 
         """
+        if not _is_valid_text(username, password):
+            self._hasher.verify_password(
+                password=_PLACEHOLDER_PASSWORD,
+                hashed_password=self._dummy_hash,
+            )
+            raise InvalidCredentialsError
+
         user = self._store.get_by_username(username)
 
         if user is None:
@@ -80,10 +108,15 @@ class AsyncAuthenticator:
         """Return the identity of the user if the credentials are valid.
 
         Raises:
-            InvalidCredentialsError: If the username does not exist or the
-                password is wrong. Both cases raise the same error.
+            InvalidCredentialsError: If the username does not exist, the password is
+                wrong, or either cannot be encoded as UTF-8. All cases raise the same
+                error.
 
         """
+        if not _is_valid_text(username, password):
+            await self._verify(password=_PLACEHOLDER_PASSWORD, hashed_password=self._dummy_hash)
+            raise InvalidCredentialsError
+
         user = await self._store.get_by_username(username)
 
         if user is None:

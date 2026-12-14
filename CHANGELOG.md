@@ -8,6 +8,37 @@ is below 1.0.0, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-14
+
+### Added
+
+- `ScryptPasswordHasher`, a password hasher built on `hashlib.scrypt` from Python's
+  standard library. It needs no extra packages, so `pip install masoon` is enough to log
+  users in.
+  - Defaults are one of OWASP's recommended settings for scrypt: N = 2^16, `r=8`, `p=2`.
+    They are as strong as N = 2^17, `r=8`, `p=1` but need about 64 MiB of memory per hash
+    instead of 128 MiB.
+  - Hashes are stored as `$scrypt$ln=16,r=8,p=2$<salt>$<hash>`, so hashes created with
+    other parameters keep verifying after the defaults change.
+  - A new random salt for every hash, and a constant-time comparison when verifying.
+  - Stored parameters are capped at 1 GiB of memory, so a corrupted hash cannot exhaust
+    the server's memory.
+- `InvalidHashError`, raised by `ScryptPasswordHasher` when a stored hash is malformed or
+  uses parameters outside the allowed limits.
+
+### Fixed
+
+- `Authenticator` and `AsyncAuthenticator` raise `InvalidCredentialsError` when the
+  username or password cannot be encoded as UTF-8, for example a lone surrogate such as
+  `"\ud800"` sent in a JSON request. Previously, the password hasher raised
+  `UnicodeEncodeError` and web frameworks returned a 500 error. A dummy password is still
+  verified, so these logins take as long as any other failed login.
+
+### Changed
+
+- The README examples use `ScryptPasswordHasher`, so they run with a plain
+  `pip install masoon`. A new section explains how to choose between scrypt and Argon2.
+
 ## [0.9.0] - 2026-12-12
 
 ### Added
@@ -182,7 +213,8 @@ is below 1.0.0, minor releases may include breaking changes.
 - A wrong password and an unknown username raise the same error and take about the same
   time, so attackers cannot discover which usernames exist.
 
-[Unreleased]: https://github.com/getmasoon/masoon/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/getmasoon/masoon/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/getmasoon/masoon/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/getmasoon/masoon/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/getmasoon/masoon/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/getmasoon/masoon/compare/v0.6.0...v0.7.0

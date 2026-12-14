@@ -16,7 +16,8 @@ Framework-agnostic authentication and authorization for Python.
   permissions. Access is denied by default.
 - **Authorization policies**: combine rules such as "editors, or the post's author" for
   decisions that depend on the resource being accessed.
-- **Argon2 password hashing** with secure defaults (optional extra).
+- **Password hashing built in**: scrypt from Python's standard library, with secure
+  defaults and no extra packages. Argon2 is available as an optional extra.
 - **FastAPI integration**: protect routes with a login or a permission check in one line
   (optional extra).
 - **Flask integration**: protect views with `login_required` and `require_permission`
@@ -30,7 +31,8 @@ Framework-agnostic authentication and authorization for Python.
 - **Safe failures**: a wrong password and an unknown username raise the same error and take
   about the same time, so attackers cannot discover which usernames exist.
 - **Typed**: fully type-hinted and checked with ty.
-- **Minimal core**: no required dependencies.
+- **Minimal core**: no required dependencies. `pip install masoon` is enough to log users
+  in.
 
 **Planned**
 
@@ -38,43 +40,50 @@ Framework-agnostic authentication and authorization for Python.
 
 ## Installation
 
-Masoon requires Python 3.12 or newer. Install it with the `argon2` extra to get the
-built-in password hasher:
+Masoon requires Python 3.12 or newer and has no required dependencies:
 
 ```bash
-pip install 'masoon[argon2]'
+pip install masoon
 ```
 
 Or with uv:
 
 ```bash
-uv add 'masoon[argon2]'
+uv add masoon
 ```
 
-Installing plain `masoon` gives you the core only. You then need to provide your own
-password hasher.
+This includes `ScryptPasswordHasher`, which needs nothing else. For Argon2, the stronger
+password hasher, add the `argon2` extra. See
+[Choosing a password hasher](#choosing-a-password-hasher).
+
+```bash
+pip install 'masoon[argon2]'
+```
 
 To use a web framework integration, add the `fastapi`, `flask`, or `django` extra. You can
 install several extras at once:
 
 ```bash
+pip install 'masoon[fastapi]'
+pip install 'masoon[flask]'
+pip install 'masoon[django]'
+
+# With Argon2 as well
 pip install 'masoon[argon2,fastapi]'
-pip install 'masoon[argon2,flask]'
-pip install 'masoon[argon2,django]'
 ```
 
 ## Quick start
 
 ```python
 from masoon import (
-    Argon2PasswordHasher,
     Authenticator,
     InMemoryUserStore,
     InvalidCredentialsError,
+    ScryptPasswordHasher,
     StoredUser,
 )
 
-hasher = Argon2PasswordHasher()
+hasher = ScryptPasswordHasher()
 
 # Register a user. Always store the hash, never the password itself.
 store = InMemoryUserStore()
@@ -104,6 +113,49 @@ except InvalidCredentialsError as error:
 
 `InMemoryUserStore` is meant for tests and examples. In a real application, connect your
 own database as shown below.
+
+## Choosing a password hasher
+
+Masoon includes two password hashers. Both work with every part of Masoon, including
+`AsyncAuthenticator` and the web framework integrations.
+
+| Hasher | Install | Notes |
+|---|---|---|
+| `ScryptPasswordHasher` | Built in | scrypt from Python's standard library. No extra packages. |
+| `Argon2PasswordHasher` | `pip install 'masoon[argon2]'` | Argon2id, OWASP's first recommendation. Use it if you can install the extra. |
+
+To switch, change one line. Nothing else in your code changes:
+
+```python
+from masoon import Argon2PasswordHasher
+
+hasher = Argon2PasswordHasher()
+```
+
+How `ScryptPasswordHasher` works:
+
+- **Secure defaults.** The defaults are one of OWASP's recommended settings for scrypt:
+  N = 2^16 (`ln=16`), `r=8`, and `p=2`. Each hash needs about 64 MiB of memory, which makes
+  guessing passwords with graphics cards expensive while keeping many simultaneous logins
+  affordable for your server.
+- **A new random salt for every password**, so two users with the same password get
+  different hashes.
+- **The parameters are stored with each hash**, in the format
+  `$scrypt$ln=16,r=8,p=2$<salt>$<hash>`. If you raise the cost later, hashes created with
+  the old settings still verify.
+- **Damaged hashes are rejected.** A stored hash that is malformed, or whose parameters
+  would need more than 1 GiB of memory, raises `InvalidHashError` instead of returning
+  `False`, so corrupted or tampered data is noticed instead of looking like a wrong
+  password.
+- **Lower the cost only in tests.** `ScryptPasswordHasher(ln=4)` is much faster, but far
+  too weak for real passwords.
+
+Masoon never stores or logs passwords, and you should not either: store only the string
+that `hash_password` returns.
+
+To use another algorithm, write a class with `hash_password` and `verify_password`
+methods that match the `PasswordHasher` protocol, and pass it to `Authenticator`. Use an
+established library for the algorithm itself; never write your own.
 
 ## Sessions
 
@@ -314,7 +366,6 @@ from fastapi import Depends, FastAPI, HTTPException, Response, status
 from pydantic import BaseModel
 
 from masoon import (
-    Argon2PasswordHasher,
     Authenticator,
     Authorizer,
     Identity,
@@ -323,12 +374,13 @@ from masoon import (
     InMemoryUserStore,
     InvalidCredentialsError,
     Role,
+    ScryptPasswordHasher,
     SessionManager,
     StoredUser,
 )
 from masoon.contrib.fastapi import MasoonFastAPI, add_exception_handlers
 
-hasher = Argon2PasswordHasher()
+hasher = ScryptPasswordHasher()
 users = InMemoryUserStore()
 users.add(
     StoredUser(
@@ -496,8 +548,9 @@ Without `add_exception_handlers`, FastAPI treats these errors as bugs and return
 `500 Internal Server Error`. The handlers only change `PermissionDeniedError` and
 `InvalidSessionError`; other exceptions behave as before.
 
-Define the login route with `def`, not `async def`. Argon2 is deliberately slow, and FastAPI
-runs `def` routes in a thread pool so that hashing does not block other requests.
+Define the login route with `def`, not `async def`. Password hashing is deliberately slow,
+and FastAPI runs `def` routes in a thread pool so that hashing does not block other
+requests.
 
 If you store the token in a cookie instead of returning it, set the cookie with
 `httponly=True`, `secure=True`, and `samesite="lax"` so that scripts cannot read it and it
@@ -520,7 +573,6 @@ from fastapi import Depends, FastAPI, HTTPException, Response, status
 from pydantic import BaseModel
 
 from masoon import (
-    Argon2PasswordHasher,
     AsyncAuthenticator,
     AsyncAuthorizer,
     AsyncInMemoryRoleAssignmentStore,
@@ -530,10 +582,11 @@ from masoon import (
     Identity,
     InvalidCredentialsError,
     Role,
+    ScryptPasswordHasher,
 )
 from masoon.contrib.fastapi import MasoonFastAPI
 
-hasher = Argon2PasswordHasher()
+hasher = ScryptPasswordHasher()
 users = AsyncInMemoryUserStore()
 assignments = AsyncInMemoryRoleAssignmentStore()
 
@@ -609,7 +662,6 @@ from datetime import timedelta
 from flask import Flask, Response, request
 
 from masoon import (
-    Argon2PasswordHasher,
     Authenticator,
     Authorizer,
     InMemoryRoleAssignmentStore,
@@ -617,12 +669,13 @@ from masoon import (
     InMemoryUserStore,
     InvalidCredentialsError,
     Role,
+    ScryptPasswordHasher,
     SessionManager,
     StoredUser,
 )
 from masoon.contrib.flask import MasoonFlask
 
-hasher = Argon2PasswordHasher()
+hasher = ScryptPasswordHasher()
 users = InMemoryUserStore()
 users.add(
     StoredUser(
@@ -744,7 +797,6 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from masoon import (
-    Argon2PasswordHasher,
     Authenticator,
     Authorizer,
     InMemoryRoleAssignmentStore,
@@ -752,12 +804,13 @@ from masoon import (
     InMemoryUserStore,
     InvalidCredentialsError,
     Role,
+    ScryptPasswordHasher,
     SessionManager,
     StoredUser,
 )
 from masoon.contrib.django import MasoonDjango
 
-hasher = Argon2PasswordHasher()
+hasher = ScryptPasswordHasher()
 users = InMemoryUserStore()
 users.add(
     StoredUser(
@@ -905,7 +958,6 @@ import asyncio
 from datetime import timedelta
 
 from masoon import (
-    Argon2PasswordHasher,
     AsyncAuthenticator,
     AsyncAuthorizer,
     AsyncInMemoryRoleAssignmentStore,
@@ -914,12 +966,13 @@ from masoon import (
     AsyncSessionManager,
     PermissionDeniedError,
     Role,
+    ScryptPasswordHasher,
     StoredUser,
 )
 
 
 async def main() -> None:
-    hasher = Argon2PasswordHasher()
+    hasher = ScryptPasswordHasher()
 
     users = AsyncInMemoryUserStore()
     await users.add(
@@ -964,8 +1017,9 @@ How the async classes work:
 - **The same rules apply.** Wrong passwords and unknown usernames raise the same error,
   only token hashes are stored, expired sessions are deleted, and access is denied by
   default. The sync and async classes share the same internal logic.
-- **Password hashing does not block the event loop.** Argon2 is deliberately slow, so
-  `AsyncAuthenticator` verifies passwords in a worker thread with `asyncio.to_thread`.
+- **Password hashing does not block the event loop.** Password hashing is deliberately
+  slow, so `AsyncAuthenticator` verifies passwords in a worker thread with
+  `asyncio.to_thread`.
   Other requests keep running while a password is checked.
 - **Constructors are not async.** Create the classes and stores normally, without
   `await`. Only their methods are async.
@@ -1149,6 +1203,7 @@ All exceptions raised by Masoon inherit from `MasoonError`.
 | `InvalidCredentialsError` | The username does not exist or the password is wrong. |
 | `InvalidSessionError` | A session token is unknown, expired, or revoked. |
 | `PermissionDeniedError` | An identity does not have a required permission, or a policy denies access. For permissions, the error names the permission. |
+| `InvalidHashError` | A stored password hash is malformed or uses parameters outside the allowed limits. It points to corrupted or tampered data, not to a wrong password. |
 | `UserAlreadyExistsError` | A user is added to `InMemoryUserStore` with a username that is already taken. |
 | `AuthenticationError` | Base class for all authentication errors. |
 | `AuthorizationError` | Base class for all authorization errors. |

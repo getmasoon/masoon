@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from masoon.authn.authenticator import AsyncAuthenticator, Authenticator
 from masoon.authn.passwords import PasswordHasher
+from masoon.authn.scrypt_hasher import ScryptPasswordHasher
 from masoon.authn.sessions import AsyncSessionManager, SessionManager
 from masoon.authz.policies import (
     Policy,
@@ -19,6 +20,7 @@ from masoon.errors import (
     AuthenticationError,
     AuthorizationError,
     InvalidCredentialsError,
+    InvalidHashError,
     InvalidSessionError,
     MasoonError,
     PermissionDeniedError,
@@ -69,6 +71,7 @@ __all__ = [
     "InMemorySessionStore",
     "InMemoryUserStore",
     "InvalidCredentialsError",
+    "InvalidHashError",
     "InvalidSessionError",
     "MasoonError",
     "PasswordHasher",
@@ -76,6 +79,7 @@ __all__ = [
     "Policy",
     "Role",
     "RoleAssignmentStore",
+    "ScryptPasswordHasher",
     "SessionManager",
     "SessionRecord",
     "SessionStore",
