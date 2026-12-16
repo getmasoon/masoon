@@ -94,10 +94,10 @@ ignore = [
     "PLR2004",  # literal values in assertions are fine
 ]
 "examples/**" = [
-    "T201",	# examples print their results
+    "T201",     # examples print their results
     "S105",     # fake password strings in examples are fine
     "S106",     # fake password arguments in examples are fine
-    "INP001",	# examples are scripts, not a package
+    "INP001",   # examples are scripts, not a package
 ]
 
 [tool.ty.environment]

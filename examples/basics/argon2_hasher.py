@@ -8,8 +8,7 @@ extra:
 Switching is a one-line change: create an ``Argon2PasswordHasher`` instead of a
 ``ScryptPasswordHasher``. Everything else in your code stays the same.
 
-Choose the hasher before you store any users. A hasher can only verify hashes that it
-created, so switching later means rehashing each password the next time its user logs in.
+Choose the hasher before you store any users. A hasher can only verify hashes that it created.
 
 Run it with:
 
