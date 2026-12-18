@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
-SCRIPTS = sorted((EXAMPLES / "basics").glob("*.py"))
+SCRIPTS = sorted(
+    script for folder in ("basics", "storage") for script in (EXAMPLES / folder).glob("*.py")
+)
 
 # Matches the comment after a print call, for example:  print(x)  # expected output
 EXPECTED_OUTPUT = re.compile(r"^\s*print\(.*\)\s*#\s*(.+)$")
