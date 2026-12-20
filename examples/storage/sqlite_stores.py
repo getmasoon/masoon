@@ -235,6 +235,11 @@ def run_demo(connection: sqlite3.Connection) -> None:
     except InvalidCredentialsError as error:
         print(error)  # Invalid username or password.
 
+    try:
+        authenticator.authenticate(username="mallory", password="correct horse battery staple")
+    except InvalidCredentialsError as error:
+        print(error)  # Invalid username or password.
+
     # Create a session and validate its token, as a later request would.
     sessions = SessionManager(store=session_store, validity=timedelta(days=1))
     token = sessions.create(identity)

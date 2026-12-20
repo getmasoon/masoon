@@ -7,13 +7,16 @@ import pytest
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 SCRIPTS = sorted(
-    script for folder in ("basics", "storage") for script in (EXAMPLES / folder).glob("*.py")
+    script
+    for folder in ("basics", "storage", "async")
+    for script in (EXAMPLES / folder).glob("*.py")
 )
 
 # Matches the comment after a print call, for example:  print(x)  # expected output
 EXPECTED_OUTPUT = re.compile(r"^\s*print\(.*\)\s*#\s*(.+)$")
 
 NEEDS_ARGON2 = {"argon2_hasher.py"}
+NEEDS_AIOSQLITE = {"aiosqlite_stores.py"}
 
 
 def expected_output(script: Path) -> list[str]:
@@ -27,6 +30,9 @@ def test_example_prints_its_expected_output(script: Path) -> None:
     if script.name in NEEDS_ARGON2:
         pytest.importorskip("argon2")
 
+    if script.name in NEEDS_AIOSQLITE:
+        pytest.importorskip("aiosqlite")
+
     result = subprocess.run(  # noqa: S603
         [sys.executable, str(script)],
         capture_output=True,
@@ -35,6 +41,7 @@ def test_example_prints_its_expected_output(script: Path) -> None:
     )
 
     assert result.returncode == 0, result.stderr
+    assert not result.stderr, f"{script.name} wrote to stderr:\n{result.stderr}"
     assert result.stdout.splitlines() == expected_output(script)
 
 
