@@ -8,8 +8,9 @@ import pytest
 EXAMPLES = Path(__file__).parent.parent / "examples"
 SCRIPTS = sorted(
     script
-    for folder in ("basics", "storage", "async")
+    for folder in ("basics", "storage", "async_examples")
     for script in (EXAMPLES / folder).glob("*.py")
+    if script.name != "__init__.py"
 )
 
 # Matches the comment after a print call, for example:  print(x)  # expected output
@@ -25,7 +26,12 @@ def expected_output(script: Path) -> list[str]:
     return [match.group(1).strip() for line in lines if (match := EXPECTED_OUTPUT.match(line))]
 
 
-@pytest.mark.parametrize("script", SCRIPTS, ids=lambda script: script.stem)
+def example_id(script: Path) -> str:
+    """Return the test ID of an example: its folder and name, such as ``storage/sqlite_stores``."""
+    return f"{script.parent.name}/{script.stem}"
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=example_id)
 def test_example_prints_its_expected_output(script: Path) -> None:
     if script.name in NEEDS_ARGON2:
         pytest.importorskip("argon2")

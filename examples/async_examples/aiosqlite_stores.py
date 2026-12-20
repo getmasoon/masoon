@@ -12,7 +12,7 @@ aiosqlite is a separate package:
 
 Run it with:
 
-    uv run python examples/async/aiosqlite_stores.py
+    uv run python examples/async_examples/aiosqlite_stores.py
 """
 
 import asyncio

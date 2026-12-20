@@ -6,7 +6,7 @@ the same results. Only the calls change: every method that reaches a store is aw
 
 Run it with:
 
-    uv run python examples/async/basics.py
+    uv run python examples/async_examples/basics.py
 """
 
 import asyncio
