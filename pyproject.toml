@@ -55,6 +55,7 @@ module-root = ""
 
 [dependency-groups]
 dev = [
+    "aiosqlite>=0.22.1",
     "argon2-cffi>=25.1.0",
     "asgiref>=3.13.0",
     "django>=5.2",
@@ -92,12 +93,17 @@ ignore = [
     "D",        # test functions don't need docstrings
     "PLR2004",  # literal values in assertions are fine
 ]
+"examples/**" = [
+    "T201",     # examples print their results
+    "S105",     # fake password strings in examples are fine
+    "S106",     # fake password arguments in examples are fine
+]
 
 [tool.ty.environment]
 python-version = "3.12"
 
 [tool.ty.src]
-include = ["masoon", "tests"]
+include = ["examples", "masoon", "tests"]
 
 [tool.ty.terminal]
 error-on-warning = true

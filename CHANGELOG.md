@@ -8,6 +8,12 @@ is below 1.0.0, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Runnable examples in `examples/` for login, sessions, roles, policies, SQLite and
+  aiosqlite stores, and complete FastAPI, Flask, and Django apps. Every example runs in
+  the test suite.
+
 ## [0.10.0] - 2026-12-14
 
 ### Added

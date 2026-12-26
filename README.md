@@ -114,6 +114,14 @@ except InvalidCredentialsError as error:
 `InMemoryUserStore` is meant for tests and examples. In a real application, connect your
 own database as shown below.
 
+## Examples
+
+Runnable examples for every feature are in the [`examples/`](examples/) folder: login,
+sessions, roles, policies, SQLite and async stores, and complete FastAPI, Flask, and Django
+apps. Every example runs in the test suite, so they always match the current version of
+Masoon. See [`examples/README.md`](examples/README.md) for what each one shows and how to run
+it.
+
 ## Choosing a password hasher
 
 Masoon includes two password hashers. Both work with every part of Masoon, including
