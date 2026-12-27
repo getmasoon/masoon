@@ -86,6 +86,23 @@ class SessionStore(Protocol):
         """Delete the session with the given token hash, if it exists."""
         ...
 
+    def delete_for_user(self, user_id: str) -> None:
+        """Delete every session of the user.
+
+        Do nothing if the user has no sessions. The session manager calls this to log
+        a user out everywhere, for example after a password change.
+        """
+        ...
+
+    def delete_expired(self, now: datetime) -> int:
+        """Delete every session that has expired and return how many were deleted.
+
+        A session has expired when its ``expires_at`` is at or before ``now``, the same
+        rule the session manager uses when it validates a token. ``now`` is a
+        timezone-aware datetime in UTC.
+        """
+        ...
+
 
 class RoleAssignmentStore(Protocol):
     """Define a backend that records which roles are assigned to each user.
@@ -125,6 +142,23 @@ class AsyncSessionStore(Protocol):
 
     async def delete(self, token_hash: str) -> None:
         """Delete the session with the given token hash, if it exists."""
+        ...
+
+    async def delete_for_user(self, user_id: str) -> None:
+        """Delete every session of the user.
+
+        Do nothing if the user has no sessions. The session manager calls this to log
+        a user out everywhere, for example after a password change.
+        """
+        ...
+
+    async def delete_expired(self, now: datetime) -> int:
+        """Delete every session that has expired and return how many were deleted.
+
+        A session has expired when its ``expires_at`` is at or before ``now``, the same
+        rule the session manager uses when it validates a token. ``now`` is a
+        timezone-aware datetime in UTC.
+        """
         ...
 
 

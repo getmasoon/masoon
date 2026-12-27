@@ -10,8 +10,8 @@ Framework-agnostic authentication and authorization for Python.
 **Available now**
 
 - **Username and password login** with a single `Authenticator`.
-- **Session tokens**: keep users logged in, with expiry and logout. Only a hash of each
-  token is stored.
+- **Session tokens**: keep users logged in, with expiry, logout, logging out everywhere,
+  and cleanup of expired sessions. Only a hash of each token is stored.
 - **Role-based access control**: define roles in code, assign them to users, and check
   permissions. Access is denied by default.
 - **Authorization policies**: combine rules such as "editors, or the post's author" for
@@ -203,6 +203,34 @@ How sessions work:
 - **One error for every failure.** Unknown, expired, and revoked tokens all raise the same
   `InvalidSessionError`, so the error never reveals why a token was rejected.
 - **Revoking is safe to repeat.** Revoking a token that does not exist does nothing.
+
+### Logging out everywhere
+
+`revoke_all` revokes every session of a user, on every device:
+
+```python
+sessions.revoke_all(identity.id)
+```
+
+Call it when a user changes their password, or when you delete or disable an account.
+Otherwise a session created before the change, for example by an attacker who knew the
+old password, keeps working until it expires. `revoke_all` also revokes the session of
+the request that calls it, so create a new session afterwards if the user should stay
+logged in.
+
+### Cleaning up expired sessions
+
+An expired session is rejected and deleted when its token is used again, but a token that
+is never used again stays in the store. `purge_expired` deletes every expired session and
+returns how many it deleted:
+
+```python
+deleted = sessions.purge_expired()
+print(deleted)  # 0
+```
+
+Run it on a schedule, for example once an hour from a cron job or a background task, so
+the session table does not grow forever.
 
 `InMemorySessionStore` loses all sessions when your application restarts. In a real
 application, store sessions in your own database as shown below.
@@ -433,7 +461,7 @@ def login(credentials: LoginRequest) -> dict[str, str]:
     return {"access_token": sessions.create(identity), "token_type": "bearer"}
 
 
-# Works whether the token was sent in the header or in the cookie.
+# Revoke the session. Clearing the cookie matters only if you use use_cookie=True.
 @app.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(
     token: Annotated[str, Depends(masoon.current_token)],
@@ -466,33 +494,44 @@ Authorization: Bearer <access_token>
 
 How the integration works:
 
-- **Where the token comes from.** The token is read from the `Authorization: Bearer`
-  header. If there is no bearer header, it is read from a cookie named `session`. Change
-  the name with `MasoonFastAPI(sessions, authorizer, cookie_name="...")`, or accept only
-  the bearer header with `use_cookie=False`. If a bearer header is present but invalid,
-  the request is rejected; the cookie is not used instead.
+- **Where the token comes from.** By default, the token is read only from the
+  `Authorization: Bearer` header. To also accept it from a cookie when there is no bearer
+  header, pass `use_cookie=True`; the cookie is named `masoon_session`, and you can change
+  it with `cookie_name="..."`. If a bearer header is present but invalid, the request is
+  rejected; the cookie is not used instead.
+- **Cookies need CSRF protection.** Browsers send cookies with every request, including
+  requests started by other websites, and FastAPI has no protection against cross-site
+  request forgery (CSRF) of its own. That is why cookies are off by default. If you turn
+  them on, set the cookie with `samesite="lax"` or `samesite="strict"`, and check the
+  `Origin` header of requests that change data.
+- **Choose a cookie name of its own.** Do not use `session`: Starlette's
+  `SessionMiddleware`, and Flask's `session`, use that name for their own cookie and
+  would overwrite the token. The Flask and Django integrations refuse a `cookie_name`
+  that is their framework's own session cookie.
 - **401 Unauthorized.** A missing, invalid, expired, or revoked token always returns the
   same response, `{"detail": "Not authenticated"}`, with a `WWW-Authenticate: Bearer`
   header. The client cannot tell why the token was rejected.
 - **403 Forbidden.** A logged-in user without the required permission gets
   `{"detail": "Forbidden"}`. The response does not name the missing permission.
 - **Logging out.** `current_token` returns the validated session token of the request,
-  from the header or the cookie, so a logout route can revoke it. It responds with 401 in
+  from the header, or from the cookie with `use_cookie=True`, so a logout route can revoke
+  it. It responds with 401 in
   the same cases as `current_identity`. `masoon.cookie_name` gives the cookie name, so the
   route can also clear the cookie.
 - **One check per request.** The token is validated only once, even if a route uses
   `current_identity`, `current_token`, and `require_permission` together.
 - **Setup errors.** Calling `require_permission` without passing an `Authorizer` raises
   `ValueError` when your routes are defined, not during a request.
-- **API docs.** Both token locations appear in FastAPI's `/docs` page, so you can test
-  protected routes with the **Authorize** button.
+- **API docs.** The bearer header appears in FastAPI's `/docs` page, and the cookie too
+  with `use_cookie=True`, so you can test protected routes with the **Authorize** button.
 - **Sync or async.** `MasoonFastAPI` accepts `SessionManager` or `AsyncSessionManager`,
   and `Authorizer` or `AsyncAuthorizer`, in any combination. Your routes use the same
   dependencies either way.
 
 ### Validating tokens yourself
 
-`current_identity` reads the token from the `Authorization` header or the session cookie.
+`current_identity` reads the token from the `Authorization` header, and from the cookie with
+`use_cookie=True`.
 If a route gets its token from somewhere else, for example a custom header, call
 `SessionManager.validate` in the route. `add_exception_handlers(app)` turns the
 `InvalidSessionError` it raises into the same 401 response that `current_identity`
@@ -560,9 +599,10 @@ Define the login route with `def`, not `async def`. Password hashing is delibera
 and FastAPI runs `def` routes in a thread pool so that hashing does not block other
 requests.
 
-If you store the token in a cookie instead of returning it, set the cookie with
-`httponly=True`, `secure=True`, and `samesite="lax"` so that scripts cannot read it and it
-is only sent over HTTPS.
+If you store the token in a cookie instead of returning it, create `MasoonFastAPI` with
+`use_cookie=True`, and set the cookie with `httponly=True`, `secure=True`, and
+`samesite="lax"` so that scripts cannot read it, it is only sent over HTTPS, and other
+websites cannot make the browser send it with their requests.
 
 `MasoonFastAPI` is imported from `masoon.contrib.fastapi`, not from `masoon`, so that
 `import masoon` keeps working without FastAPI installed.
@@ -720,7 +760,7 @@ def login() -> tuple[dict[str, str], int]:
     return {"access_token": sessions.create(identity), "token_type": "bearer"}, 200
 
 
-# Works whether the token was sent in the header or in the cookie.
+# Revoke the session. Clearing the cookie matters only if you use use_cookie=True.
 @app.post("/logout")
 @masoon.login_required
 def logout() -> Response:
@@ -749,10 +789,11 @@ Put the route decorator, such as `@app.get`, above the Masoon decorator.
 
 How the integration works:
 
-- **Same behavior as the FastAPI integration.** The token is read from the
-  `Authorization: Bearer` header, or from a cookie named `session` if there is no bearer
-  header. Change the name with `MasoonFlask(sessions, authorizer, cookie_name="...")`,
-  or accept only the bearer header with `use_cookie=False`.
+- **Same behavior as the FastAPI integration.** By default, the token is read only from
+  the `Authorization: Bearer` header. Pass `use_cookie=True` to also accept it from a
+  cookie named `masoon_session` when there is no bearer header, and change the name with
+  `cookie_name="..."`. Flask has no CSRF protection of its own, so follow the cookie
+  advice in the FastAPI section if you turn cookies on.
   Responses are identical: 401 with `{"detail": "Not authenticated"}` and a
   `WWW-Authenticate: Bearer` header for every authentication failure, and 403 with
   `{"detail": "Forbidden"}` for every permission failure.
@@ -772,8 +813,9 @@ How the integration works:
   which does not work with async database connections. You can still protect `async def`
   views, which needs Flask's async extra: `pip install 'flask[async]'`.
 
-As with FastAPI, if you store the token in a cookie, set it with `httponly=True`,
-`secure=True`, and `samesite="Lax"`.
+As with FastAPI, if you store the token in a cookie, create `MasoonFlask` with
+`use_cookie=True`, and set the cookie with `httponly=True`, `secure=True`, and
+`samesite="Lax"`.
 
 `MasoonFlask` is imported from `masoon.contrib.flask`, not from `masoon`, so that
 `import masoon` keeps working without Flask installed.
@@ -838,9 +880,9 @@ authorizer = Authorizer(
     assignments=assignments,
 )
 
-# This API only accepts bearer tokens. use_cookie=False makes Masoon ignore cookies, so
-# the views below can safely be exempt from CSRF protection. See "CSRF" below.
-masoon = MasoonDjango(sessions, authorizer, use_cookie=False)
+# This API only accepts bearer tokens. Masoon ignores cookies by default, so the views
+# below can safely be exempt from CSRF protection. See "CSRF" below.
+masoon = MasoonDjango(sessions, authorizer)
 
 
 @csrf_exempt
@@ -890,10 +932,10 @@ urlpatterns = [
 
 How the integration works:
 
-- **Same behavior as the FastAPI and Flask integrations.** The token is read from the
-  `Authorization: Bearer` header, or from a cookie named `session` if there is no bearer
-  header. Change the name with `MasoonDjango(sessions, authorizer, cookie_name="...")`,
-  or accept only the bearer header with `use_cookie=False`.
+- **Same behavior as the FastAPI and Flask integrations.** By default, the token is read
+  only from the `Authorization: Bearer` header. Pass `use_cookie=True` to also accept it
+  from a cookie named `masoon_session` when there is no bearer header, and change the name
+  with `cookie_name="..."`.
   Responses are identical: 401 with `{"detail": "Not authenticated"}` and a
   `WWW-Authenticate: Bearer` header for every authentication failure, and 403 with
   `{"detail": "Forbidden"}` for every permission failure.
@@ -939,10 +981,10 @@ any view that accepts the token from a cookie: browsers send cookies with every 
 including requests started by other websites, and CSRF protection is what stops those.
 
 A token in the `Authorization` header cannot be sent by another website, so a view that
-accepts only bearer tokens can be marked `@csrf_exempt`. Create `MasoonDjango` with
-`use_cookie=False` before you do: Masoon then ignores cookies completely, so an exempt view
-can never be authenticated by a cookie, even if your application sets one later. With the
-default `use_cookie=True`, keep CSRF protection on.
+accepts only bearer tokens can be marked `@csrf_exempt`. That is safe with the default
+`use_cookie=False`: Masoon then ignores cookies completely, so an exempt view can never be
+authenticated by a cookie, even if your application sets one later. If you create
+`MasoonDjango` with `use_cookie=True`, keep CSRF protection on.
 
 `MasoonDjango` and `MasoonMiddleware` are imported from `masoon.contrib.django`, not from
 `masoon`, so that `import masoon` keeps working without Django installed.
@@ -1080,8 +1122,8 @@ class DatabaseAsyncUserStore:
         return UserRow(id=str(row[0]), username=row[1], hashed_password=row[2])
 ```
 
-`AsyncSessionStore` needs `async def` versions of `add`, `get_by_token_hash`, and
-`delete`, and `AsyncRoleAssignmentStore` needs an `async def get_roles`. The rules are the
+`AsyncSessionStore` needs `async def` versions of `add`, `get_by_token_hash`, `delete`,
+`delete_for_user`, and `delete_expired`, and `AsyncRoleAssignmentStore` needs an `async def get_roles`. The rules are the
 same as for the synchronous stores described below.
 
 ## Using your own database
@@ -1128,22 +1170,28 @@ authenticator = Authenticator(store=DatabaseUserStore(connection), hasher=hasher
 ### Sessions in your own database
 
 `SessionManager` accepts any object that matches the `SessionStore` protocol. Your store
-needs three methods, all working with token hashes:
+needs five methods. Masoon passes them token hashes, never tokens:
 
 | Method | What it does |
 |---|---|
 | `add(session)` | Save a new session. |
 | `get_by_token_hash(token_hash)` | Return the session, or `None` if it does not exist. |
 | `delete(token_hash)` | Delete the session. Do nothing if it does not exist. |
+| `delete_for_user(user_id)` | Delete every session of the user. Used by `revoke_all`. |
+| `delete_expired(now)` | Delete sessions with `expires_at` at or before `now`, and return how many. Used by `purge_expired`. |
 
 A session record has five readable attributes: `token_hash`, `user_id`, and `username`
 are strings, and `created_at` and `expires_at` are timezone-aware `datetime` values in UTC.
 Masoon passes a `StoredSession` to `add`, which you can store as it is.
 
 ```python
-from datetime import datetime
+from datetime import UTC, datetime
 
 from masoon import SessionRecord, StoredSession
+
+
+def to_text(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat(timespec="microseconds")
 
 
 class DatabaseSessionStore:
@@ -1157,8 +1205,8 @@ class DatabaseSessionStore:
                 session.token_hash,
                 session.user_id,
                 session.username,
-                session.created_at.isoformat(),
-                session.expires_at.isoformat(),
+                to_text(session.created_at),
+                to_text(session.expires_at),
             ),
         )
 
@@ -1180,7 +1228,21 @@ class DatabaseSessionStore:
 
     def delete(self, token_hash: str) -> None:
         self._connection.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+    def delete_for_user(self, user_id: str) -> None:
+        self._connection.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+
+    def delete_expired(self, now: datetime) -> int:
+        cursor = self._connection.execute(
+            "DELETE FROM sessions WHERE expires_at <= ?", (to_text(now),)
+        )
+        return cursor.rowcount
 ```
+
+The store writes every date in the same format, UTC with microseconds, so that the
+database can compare dates as text in `delete_expired`. If your database has a real
+timestamp type, use it instead. Index the `user_id` and `expires_at` columns, so that
+`delete_for_user` and `delete_expired` do not read the whole table.
 
 ### Role assignments in your own database
 

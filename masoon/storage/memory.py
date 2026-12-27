@@ -1,5 +1,6 @@
 """Provide in-memory user, session, and role assignment stores."""
 
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -47,15 +48,25 @@ class StoredSession:
 
 
 class InMemorySessionStore:
-    """Store sessions in memory, indexed by token hash."""
+    """Store sessions in memory, indexed by token hash and by user ID.
+
+    The index by user ID lets ``delete_for_user`` find a user's sessions without looking
+    at every session. The store is safe to use from several threads, but its sessions live
+    only as long as the process, so use it for tests and single-process development.
+    """
 
     def __init__(self) -> None:
         """Initialize an empty session store."""
         self._sessions: dict[str, SessionRecord] = {}
+        self._token_hashes_by_user: dict[str, set[str]] = {}
+        self._lock = threading.Lock()
 
     def add(self, session: SessionRecord) -> None:
-        """Store a session, indexed by its token hash."""
-        self._sessions[session.token_hash] = session
+        """Store a session, indexed by its token hash and its user ID."""
+        with self._lock:
+            self._remove(session.token_hash)
+            self._sessions[session.token_hash] = session
+            self._token_hashes_by_user.setdefault(session.user_id, set()).add(session.token_hash)
 
     def get_by_token_hash(self, token_hash: str) -> SessionRecord | None:
         """Return the session with the given token hash, or None if not found."""
@@ -63,7 +74,38 @@ class InMemorySessionStore:
 
     def delete(self, token_hash: str) -> None:
         """Delete a session if it exists."""
-        self._sessions.pop(token_hash, None)
+        with self._lock:
+            self._remove(token_hash)
+
+    def delete_for_user(self, user_id: str) -> None:
+        """Delete every session of the user. Do nothing if the user has none."""
+        with self._lock:
+            for token_hash in self._token_hashes_by_user.pop(user_id, set()):
+                self._sessions.pop(token_hash, None)
+
+    def delete_expired(self, now: datetime) -> int:
+        """Delete sessions that expire at or before ``now`` and return how many there were."""
+        with self._lock:
+            expired = [
+                token_hash
+                for token_hash, session in self._sessions.items()
+                if session.expires_at <= now
+            ]
+            for token_hash in expired:
+                self._remove(token_hash)
+            return len(expired)
+
+    def _remove(self, token_hash: str) -> None:
+        """Remove a session from both indexes. The caller must hold the lock."""
+        session = self._sessions.pop(token_hash, None)
+        if session is None:
+            return
+
+        token_hashes = self._token_hashes_by_user.get(session.user_id)
+        if token_hashes is not None:
+            token_hashes.discard(token_hash)
+            if not token_hashes:
+                del self._token_hashes_by_user[session.user_id]
 
 
 class InMemoryRoleAssignmentStore:
@@ -106,23 +148,34 @@ class AsyncInMemoryUserStore:
 
 
 class AsyncInMemorySessionStore:
-    """Store sessions in memory, indexed by token hash, with an async interface."""
+    """Store sessions in memory, indexed by token hash and by user ID, with an async interface.
+
+    It keeps its sessions in an ``InMemorySessionStore``, so both stores behave the same.
+    """
 
     def __init__(self) -> None:
         """Initialize an empty session store."""
-        self._sessions: dict[str, SessionRecord] = {}
+        self._store = InMemorySessionStore()
 
     async def add(self, session: SessionRecord) -> None:
-        """Store a session, indexed by its token hash."""
-        self._sessions[session.token_hash] = session
+        """Store a session, indexed by its token hash and its user ID."""
+        self._store.add(session)
 
     async def get_by_token_hash(self, token_hash: str) -> SessionRecord | None:
         """Return the session with the given token hash, or None if not found."""
-        return self._sessions.get(token_hash)
+        return self._store.get_by_token_hash(token_hash)
 
     async def delete(self, token_hash: str) -> None:
         """Delete a session if it exists."""
-        self._sessions.pop(token_hash, None)
+        self._store.delete(token_hash)
+
+    async def delete_for_user(self, user_id: str) -> None:
+        """Delete every session of the user. Do nothing if the user has none."""
+        self._store.delete_for_user(user_id)
+
+    async def delete_expired(self, now: datetime) -> int:
+        """Delete sessions that expire at or before ``now`` and return how many there were."""
+        return self._store.delete_expired(now)
 
 
 class AsyncInMemoryRoleAssignmentStore:

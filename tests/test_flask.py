@@ -9,7 +9,7 @@ from typing import Annotated
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from flask import Flask, request
+from flask import Flask, request, session
 from flask.testing import FlaskClient
 
 from masoon import (
@@ -31,6 +31,7 @@ from masoon.contrib.fastapi import MasoonFastAPI, add_exception_handlers
 from masoon.contrib.flask import MasoonFlask
 
 COOKIE_NAME = "sid"
+DEFAULT_COOKIE_NAME = "masoon_session"
 NOT_AUTHENTICATED = {"detail": "Not authenticated"}
 FORBIDDEN = {"detail": "Forbidden"}
 ROLES = [Role(name="editor", permissions=frozenset({"posts:edit"}))]
@@ -229,7 +230,7 @@ def test_whitespace_around_bearer_token_is_ignored(app: App) -> None:
 
 
 def test_cookie_name_is_configurable(app: App) -> None:
-    app.client.set_cookie("session", app.editor_token)
+    app.client.set_cookie(DEFAULT_COOKIE_NAME, app.editor_token)
 
     assert app.masoon.cookie_name == COOKIE_NAME
     assert_not_authenticated(app, "/me")
@@ -525,12 +526,12 @@ def pair() -> Pair:
     sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
     authorizer = _authorizer()
 
-    flask_masoon = MasoonFlask(sessions, authorizer, cookie_name=COOKIE_NAME)
+    flask_masoon = MasoonFlask(sessions, authorizer, cookie_name=COOKIE_NAME, use_cookie=True)
     flask_app = Flask(__name__)
     flask_masoon.init_app(flask_app)
     _register_views(flask_app, flask_masoon, sessions)
 
-    fastapi_masoon = MasoonFastAPI(sessions, authorizer, cookie_name=COOKIE_NAME)
+    fastapi_masoon = MasoonFastAPI(sessions, authorizer, cookie_name=COOKIE_NAME, use_cookie=True)
     fastapi_app = FastAPI()
     add_exception_handlers(fastapi_app)
 
@@ -629,3 +630,115 @@ def test_bearer_header_works_when_use_cookie_is_false() -> None:
     response = bearer_only.client.get("/me", headers=bearer(bearer_only.editor_token))
 
     assert response.status_code == 200
+
+
+# Default cookie name
+
+
+def _default_cookie_app() -> tuple[FlaskClient, SessionManager]:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+    flask_app = Flask(__name__)
+    flask_app.secret_key = "test-secret"
+    masoon = MasoonFlask(sessions, use_cookie=True, app=flask_app)
+
+    @flask_app.get("/me")
+    @masoon.login_required
+    def me() -> dict[str, str]:
+        return {"id": masoon.current_identity.id}
+
+    @flask_app.get("/remember")
+    def remember() -> dict[str, str]:
+        session["theme"] = "dark"
+        return {"theme": session["theme"]}
+
+    return flask_app.test_client(), sessions
+
+
+def test_default_cookie_name_is_masoon_session() -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+
+    assert MasoonFlask(sessions).cookie_name == DEFAULT_COOKIE_NAME
+
+
+def test_default_cookie_name_authenticates() -> None:
+    client, sessions = _default_cookie_app()
+    client.set_cookie(DEFAULT_COOKIE_NAME, sessions.create(Identity(id="1", username="alice")))
+
+    assert client.get("/me").get_json() == {"id": "1"}
+
+
+def test_flask_session_does_not_log_users_out() -> None:
+    client, sessions = _default_cookie_app()
+    client.set_cookie(DEFAULT_COOKIE_NAME, sessions.create(Identity(id="1", username="alice")))
+
+    assert client.get("/remember").status_code == 200
+    response = client.get("/me")
+
+    assert response.status_code == 200
+    assert response.get_json() == {"id": "1"}
+
+
+def test_cookie_name_of_flask_session_is_rejected() -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+    flask_app = Flask(__name__)
+
+    with pytest.raises(ValueError, match="SESSION_COOKIE_NAME"):
+        MasoonFlask(sessions, cookie_name="session", use_cookie=True, app=flask_app)
+
+    with pytest.raises(ValueError, match="SESSION_COOKIE_NAME"):
+        MasoonFlask(sessions, cookie_name="session", use_cookie=True).init_app(flask_app)
+
+
+def test_custom_flask_session_cookie_name_is_rejected() -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+    flask_app = Flask(__name__)
+    flask_app.config["SESSION_COOKIE_NAME"] = "app_session"
+
+    with pytest.raises(ValueError, match="SESSION_COOKIE_NAME"):
+        MasoonFlask(sessions, cookie_name="app_session", use_cookie=True, app=flask_app)
+
+
+def test_cookie_name_of_flask_session_is_allowed_without_cookies() -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+
+    MasoonFlask(sessions, cookie_name="session", use_cookie=False, app=Flask(__name__))
+
+
+@pytest.mark.parametrize(("cookie_name", "error"), [("", ValueError), (None, TypeError)])
+def test_invalid_cookie_name_is_rejected(cookie_name: object, error: type[Exception]) -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+
+    with pytest.raises(error, match="cookie_name"):
+        MasoonFlask(sessions, cookie_name=cookie_name)  # ty: ignore[invalid-argument-type]
+
+
+# Cookies are off by default
+
+
+def test_cookie_is_ignored_by_default() -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+    flask_app = Flask(__name__)
+    masoon = MasoonFlask(sessions, app=flask_app)
+
+    @flask_app.post("/transfer")
+    @masoon.login_required
+    def transfer() -> dict[str, str]:
+        return {"by": masoon.current_identity.id}
+
+    token = sessions.create(Identity(id="1", username="alice"))
+    client = flask_app.test_client()
+    client.set_cookie(DEFAULT_COOKIE_NAME, token)
+
+    response = client.post("/transfer", headers={"Origin": "https://evil.example"})
+
+    assert response.status_code == 401
+    assert response.get_json() == {"detail": "Not authenticated"}
+    assert client.post("/transfer", headers=bearer(token)).get_json() == {"by": "1"}
+
+
+def test_default_cookie_name_is_allowed_when_cookies_are_off() -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+
+    masoon = MasoonFlask(sessions, cookie_name="session", app=Flask(__name__))
+
+    assert masoon.cookie_name == "session"

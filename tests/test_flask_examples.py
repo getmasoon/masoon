@@ -114,7 +114,7 @@ def test_me_without_a_token_returns_401(client: FlaskClient) -> None:
 
 def test_session_cookie_is_ignored(client: FlaskClient) -> None:
     token = log_in(client, "alice")["Authorization"].removeprefix("Bearer ")
-    client.set_cookie("session", token)
+    client.set_cookie("masoon_session", token)
 
     response = client.get("/me")
 

@@ -153,3 +153,60 @@ async def test_async_role_store_implements_protocol() -> None:
     store: AsyncRoleAssignmentStore = AsyncInMemoryRoleAssignmentStore()
 
     assert await store.get_roles("1") == frozenset()
+
+
+# Deleting a user's sessions and expired sessions
+
+EXPIRY = datetime(2026, 1, 2, tzinfo=UTC)
+
+
+def _session(token_hash: str, user_id: str = "1", expires_at: datetime = EXPIRY) -> StoredSession:
+    return StoredSession(
+        token_hash=token_hash,
+        user_id=user_id,
+        username=f"user-{user_id}",
+        created_at=expires_at - timedelta(days=1),
+        expires_at=expires_at,
+    )
+
+
+async def _store_with(*sessions: StoredSession) -> AsyncInMemorySessionStore:
+    store = AsyncInMemorySessionStore()
+    for session in sessions:
+        await store.add(session)
+    return store
+
+
+async def test_delete_for_user_deletes_only_that_users_sessions() -> None:
+    store = await _store_with(_session("a1"), _session("a2"), _session("b1", user_id="2"))
+
+    await store.delete_for_user("1")
+
+    assert await store.get_by_token_hash("a1") is None
+    assert await store.get_by_token_hash("a2") is None
+    assert await store.get_by_token_hash("b1") is not None
+
+
+async def test_delete_for_unknown_user_does_nothing() -> None:
+    store = await _store_with(_session("a1"))
+
+    await store.delete_for_user("2")
+
+    assert await store.get_by_token_hash("a1") is not None
+
+
+async def test_delete_expired_deletes_sessions_at_or_before_now() -> None:
+    store = await _store_with(
+        _session("past", expires_at=EXPIRY - timedelta(seconds=1)),
+        _session("now", expires_at=EXPIRY),
+        _session("future", expires_at=EXPIRY + timedelta(seconds=1)),
+    )
+
+    assert await store.delete_expired(EXPIRY) == 2
+    assert await store.get_by_token_hash("past") is None
+    assert await store.get_by_token_hash("now") is None
+    assert await store.get_by_token_hash("future") is not None
+
+
+async def test_delete_expired_on_an_empty_store_returns_zero() -> None:
+    assert await AsyncInMemorySessionStore().delete_expired(EXPIRY) == 0

@@ -1,4 +1,6 @@
-from datetime import UTC, datetime
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
@@ -167,3 +169,122 @@ def test_in_memory_role_store_implements_role_assignment_store_protocol() -> Non
     store: RoleAssignmentStore = InMemoryRoleAssignmentStore()
 
     assert store.get_roles("1") == frozenset()
+
+
+# Deleting a user's sessions and expired sessions
+
+EXPIRY = datetime(2026, 11, 12, tzinfo=UTC)
+
+
+def _session(token_hash: str, user_id: str = "1", expires_at: datetime = EXPIRY) -> StoredSession:
+    return StoredSession(
+        token_hash=token_hash,
+        user_id=user_id,
+        username=f"user-{user_id}",
+        created_at=expires_at - timedelta(days=1),
+        expires_at=expires_at,
+    )
+
+
+def _store_with(*sessions: StoredSession) -> InMemorySessionStore:
+    store = InMemorySessionStore()
+    for session in sessions:
+        store.add(session)
+    return store
+
+
+def _index(store: InMemorySessionStore) -> dict[str, set[str]]:
+    return store._token_hashes_by_user  # noqa: SLF001
+
+
+def test_delete_for_user_deletes_only_that_users_sessions() -> None:
+    store = _store_with(_session("a1"), _session("a2"), _session("b1", user_id="2"))
+
+    store.delete_for_user("1")
+
+    assert store.get_by_token_hash("a1") is None
+    assert store.get_by_token_hash("a2") is None
+    assert store.get_by_token_hash("b1") is not None
+    assert _index(store) == {"2": {"b1"}}
+
+
+def test_delete_for_unknown_user_does_nothing() -> None:
+    store = _store_with(_session("a1"))
+
+    store.delete_for_user("2")
+
+    assert store.get_by_token_hash("a1") is not None
+
+
+def test_delete_expired_deletes_sessions_at_or_before_now() -> None:
+    store = _store_with(
+        _session("past", expires_at=EXPIRY - timedelta(seconds=1)),
+        _session("now", expires_at=EXPIRY),
+        _session("future", user_id="2", expires_at=EXPIRY + timedelta(seconds=1)),
+    )
+
+    assert store.delete_expired(EXPIRY) == 2
+    assert store.get_by_token_hash("past") is None
+    assert store.get_by_token_hash("now") is None
+    assert store.get_by_token_hash("future") is not None
+    assert _index(store) == {"2": {"future"}}
+
+
+def test_delete_expired_on_an_empty_store_returns_zero() -> None:
+    assert InMemorySessionStore().delete_expired(EXPIRY) == 0
+
+
+def test_delete_expired_twice_counts_each_session_once() -> None:
+    store = _store_with(_session("a1"))
+
+    assert store.delete_expired(EXPIRY) == 1
+    assert store.delete_expired(EXPIRY) == 0
+
+
+@pytest.mark.parametrize(
+    "remove",
+    [
+        lambda store: store.delete("a1"),
+        lambda store: store.delete_for_user("1"),
+        lambda store: store.delete_expired(EXPIRY),
+    ],
+    ids=["delete", "delete_for_user", "delete_expired"],
+)
+def test_user_index_is_empty_after_the_last_session_is_removed(
+    remove: Callable[[InMemorySessionStore], object],
+) -> None:
+    store = _store_with(_session("a1"))
+
+    remove(store)
+
+    assert _index(store) == {}
+
+
+def test_adding_a_session_again_under_another_user_moves_it() -> None:
+    store = _store_with(_session("a1"))
+
+    store.add(_session("a1", user_id="2"))
+    store.delete_for_user("1")
+
+    assert store.get_by_token_hash("a1") is not None
+    assert _index(store) == {"2": {"a1"}}
+
+
+def test_store_stays_consistent_when_used_from_several_threads() -> None:
+    store = InMemorySessionStore()
+
+    def work(worker: int) -> None:
+        for number in range(200):
+            token_hash = f"{worker}-{number}"
+            store.add(_session(token_hash, user_id=str(number % 3)))
+            if number % 2:
+                store.delete(token_hash)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(work, range(8)))
+
+    for user_id in ("0", "1", "2"):
+        store.delete_for_user(user_id)
+
+    assert store.delete_expired(EXPIRY) == 0
+    assert _index(store) == {}

@@ -101,7 +101,7 @@ def test_me_without_a_token_returns_401(client: TestClient) -> None:
 
 def test_session_cookie_is_ignored(client: TestClient) -> None:
     token = log_in(client, "alice")["Authorization"].removeprefix("Bearer ")
-    client.cookies.set("session", token)
+    client.cookies.set("masoon_session", token)
 
     response = client.get("/me")
 

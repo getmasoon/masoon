@@ -10,6 +10,10 @@ from masoon.storage.memory import InMemorySessionStore
 from masoon.types import Identity
 
 
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 class FakeTime:
     def __init__(self) -> None:
         self.now = datetime(2026, 11, 11, tzinfo=UTC)
@@ -134,3 +138,82 @@ def test_invalid_validity(validity: timedelta) -> None:
             store=store,
             validity=validity,
         )
+
+
+# Logging a user out everywhere
+
+
+def test_revoke_all_revokes_every_session_of_the_user(create_session: SessionFixture) -> None:
+    manager = create_session.manager
+    second_token = manager.create(create_session.identity)
+    other = Identity(id="2", username="banana")
+    other_token = manager.create(other)
+
+    manager.revoke_all(create_session.identity.id)
+
+    for token in (create_session.token, second_token):
+        with pytest.raises(InvalidSessionError):
+            manager.validate(token)
+    assert manager.validate(other_token) == other
+
+
+def test_revoke_all_for_a_user_without_sessions_does_nothing(
+    create_session: SessionFixture,
+) -> None:
+    create_session.manager.revoke_all("2")
+
+    assert create_session.manager.validate(create_session.token) == create_session.identity
+
+
+def test_user_can_log_in_again_after_revoke_all(create_session: SessionFixture) -> None:
+    manager = create_session.manager
+    manager.revoke_all(create_session.identity.id)
+
+    new_token = manager.create(create_session.identity)
+
+    assert manager.validate(new_token) == create_session.identity
+
+
+@pytest.mark.parametrize(
+    ("user_id", "error"), [(1, TypeError), (None, TypeError), ("", ValueError)]
+)
+def test_revoke_all_rejects_invalid_user_ids(
+    create_session: SessionFixture, user_id: object, error: type[Exception]
+) -> None:
+    with pytest.raises(error, match="user_id"):
+        create_session.manager.revoke_all(user_id)  # ty: ignore[invalid-argument-type]
+
+    assert create_session.manager.validate(create_session.token) == create_session.identity
+
+
+# Deleting expired sessions
+
+
+def test_purge_expired_deletes_expired_sessions(create_session: SessionFixture) -> None:
+    manager = create_session.manager
+    create_session.clock.now += timedelta(hours=12)
+    later_token = manager.create(create_session.identity)
+
+    create_session.clock.now += timedelta(hours=12)  # The first session expires now.
+
+    assert manager.purge_expired() == 1
+    assert create_session.store.get_by_token_hash(_hash(create_session.token)) is None
+    assert manager.validate(later_token) == create_session.identity
+
+
+def test_purge_expired_keeps_sessions_that_have_not_expired(
+    create_session: SessionFixture,
+) -> None:
+    create_session.clock.now += timedelta(days=1) - timedelta(seconds=1)
+
+    assert create_session.manager.purge_expired() == 0
+    assert create_session.manager.validate(create_session.token) == create_session.identity
+
+
+def test_purge_expired_on_an_empty_store_returns_zero() -> None:
+    manager = SessionManager(
+        store=InMemorySessionStore(),
+        validity=timedelta(days=1),
+    )
+
+    assert manager.purge_expired() == 0

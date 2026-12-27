@@ -10,12 +10,21 @@ from functools import wraps
 from typing import Any, Concatenate, cast
 
 from asgiref.sync import sync_to_async
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils.deprecation import MiddlewareMixin
 
 from masoon.authn.sessions import AsyncSessionManager, SessionManager
 from masoon.authz.rbac import AsyncAuthorizer, Authorizer
-from masoon.contrib._http import FORBIDDEN, NOT_AUTHENTICATED, ErrorResponse, bearer_token
+from masoon.contrib._http import (
+    DEFAULT_COOKIE_NAME,
+    FORBIDDEN,
+    NOT_AUTHENTICATED,
+    ErrorResponse,
+    bearer_token,
+    check_cookie_name,
+)
 from masoon.errors import InvalidSessionError, PermissionDeniedError
 from masoon.types import Identity
 
@@ -39,6 +48,32 @@ def _json_response(response: ErrorResponse) -> JsonResponse:
     )
 
 
+def _check_not_a_django_cookie(cookie_name: str) -> None:
+    """Raise if the cookie name is used by Django's own session or CSRF cookie.
+
+    The check is skipped if Django's settings are not configured yet.
+
+    Raises:
+        ValueError: If the name is ``SESSION_COOKIE_NAME`` or ``CSRF_COOKIE_NAME``.
+
+    """
+    try:
+        django_cookies = {
+            "SESSION_COOKIE_NAME": settings.SESSION_COOKIE_NAME,
+            "CSRF_COOKIE_NAME": settings.CSRF_COOKIE_NAME,
+        }
+    except ImproperlyConfigured:
+        return
+    for setting, name in django_cookies.items():
+        if cookie_name == name:
+            msg = (
+                f"cookie_name {cookie_name!r} is the name of Django's {setting}. Django "
+                "would overwrite the session token. Choose another cookie_name, such as "
+                "the default 'masoon_session'."
+            )
+            raise ValueError(msg)
+
+
 class MasoonDjango:
     """Protect Django views with Masoon sessions and authorization.
 
@@ -52,9 +87,9 @@ class MasoonDjango:
     Inside a protected view, ``current_identity(request)`` and
     ``current_token(request)`` give the identity and the session token of the request.
 
-    The session token is read from the ``Authorization: Bearer <token>`` header, or
-    from a cookie if there is no bearer header and ``use_cookie`` is ``True``. The token
-    is validated only once per request. Responses are the same as those of the FastAPI
+    The session token is read from the ``Authorization: Bearer <token>`` header. With
+    ``use_cookie=True``, it is also read from a cookie when there is no bearer header.
+    The token is validated only once per request. Responses are the same as those of the FastAPI
     and Flask integrations.
 
     Both the synchronous and the async session managers and authorizers are supported.
@@ -67,8 +102,8 @@ class MasoonDjango:
         sessions: SessionManager | AsyncSessionManager,
         authorizer: Authorizer | AsyncAuthorizer | None = None,
         *,
-        cookie_name: str = "session",
-        use_cookie: bool = True,
+        cookie_name: str = DEFAULT_COOKIE_NAME,
+        use_cookie: bool = False,
     ) -> None:
         """Initialize the integration.
 
@@ -78,13 +113,26 @@ class MasoonDjango:
             authorizer: The authorizer used by ``require_permission``, either
                 ``Authorizer`` or ``AsyncAuthorizer``. Only needed if your views check
                 permissions.
-            cookie_name: The name of the cookie that holds the session token.
-            use_cookie: Whether to read the session token from the cookie when there
-                is no bearer header. Set it to ``False`` to accept only the
-                ``Authorization: Bearer`` header, for example for an API whose views
-                are exempt from CSRF protection.
+            cookie_name: The name of the cookie that holds the session token. The
+                default, ``masoon_session``, does not clash with the session
+                cookies of Flask, Starlette, or Django.
+            use_cookie: Whether to also read the session token from the cookie when
+                there is no bearer header. Defaults to ``False``, so only the
+                ``Authorization: Bearer`` header is accepted. Browsers send cookies
+                automatically, even with requests started by other sites, so set it to
+                ``True`` only together with protection against cross-site request
+                forgery (CSRF): keep Django's ``CsrfViewMiddleware`` enabled and do not
+                exempt the views from it.
+
+        Raises:
+            TypeError: If ``cookie_name`` is not a string.
+            ValueError: If ``cookie_name`` is empty, or cookies are used and it is the
+                name of Django's session or CSRF cookie.
 
         """
+        check_cookie_name(cookie_name)
+        if use_cookie:
+            _check_not_a_django_cookie(cookie_name)
         self._sessions = sessions
         self._authorizer = authorizer
         self._cookie_name = cookie_name

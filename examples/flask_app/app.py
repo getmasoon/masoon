@@ -1,7 +1,7 @@
 """A complete Flask API protected by Masoon: login, logout, sessions, roles, and policies.
 
-The API uses bearer tokens only (``use_cookie=False``). Flask has no CSRF protection of
-its own, so an API that does not read session cookies is the safe default.
+The API uses bearer tokens only (``use_cookie=False``, the default). Flask has no CSRF
+protection of its own, so an API that does not read session cookies is the safe choice.
 
 Run it from the root of the repository with:
 
