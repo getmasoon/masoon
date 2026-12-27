@@ -17,7 +17,7 @@ Run it with:
 
 import asyncio
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import aiosqlite
 
@@ -25,6 +25,7 @@ from masoon import (
     AsyncAuthenticator,
     AsyncAuthorizer,
     AsyncSessionManager,
+    Identity,
     InvalidCredentialsError,
     InvalidSessionError,
     Role,
@@ -36,6 +37,15 @@ from masoon import (
 )
 
 PASSWORD = "correct horse battery staple"
+
+
+def to_text(moment: datetime) -> str:
+    """Return a datetime as ISO 8601 text in UTC, always with microseconds.
+
+    Every stored date has the same format and offset, so SQLite can compare dates as text:
+    ``expires_at <= ?`` is then the same as comparing the datetimes.
+    """
+    return moment.astimezone(UTC).isoformat(timespec="microseconds")
 
 
 async def create_tables(connection: aiosqlite.Connection) -> None:
@@ -56,6 +66,12 @@ async def create_tables(connection: aiosqlite.Connection) -> None:
             expires_at TEXT NOT NULL
         )
     """)
+    # Indexes for revoke_all, which deletes by user, and purge_expired, which deletes by
+    # expiry. Without them, both would read the whole table.
+    await connection.execute("CREATE INDEX IF NOT EXISTS sessions_user_id ON sessions (user_id)")
+    await connection.execute(
+        "CREATE INDEX IF NOT EXISTS sessions_expires_at ON sessions (expires_at)"
+    )
     await connection.execute("""
         CREATE TABLE IF NOT EXISTS user_roles (
             user_id TEXT NOT NULL,
@@ -127,7 +143,7 @@ class AsyncSQLiteSessionStore:
 
     Implements Masoon's ``AsyncSessionStore`` protocol. Masoon passes only hashes of
     session tokens to the store, never the tokens themselves. Dates are stored as ISO 8601
-    text, which keeps their UTC offset.
+    text, always in UTC (see ``to_text``).
     """
 
     def __init__(self, connection: aiosqlite.Connection) -> None:
@@ -145,8 +161,8 @@ class AsyncSQLiteSessionStore:
                 session.token_hash,
                 session.user_id,
                 session.username,
-                session.created_at.isoformat(),
-                session.expires_at.isoformat(),
+                to_text(session.created_at),
+                to_text(session.expires_at),
             ),
         )
         await self._connection.commit()
@@ -181,6 +197,23 @@ class AsyncSQLiteSessionStore:
             (token_hash,),
         )
         await self._connection.commit()
+
+    async def delete_for_user(self, user_id: str) -> None:
+        """Delete every session of the user. Do nothing if the user has none."""
+        await self._connection.execute(
+            "DELETE FROM sessions WHERE user_id = ?",
+            (user_id,),
+        )
+        await self._connection.commit()
+
+    async def delete_expired(self, now: datetime) -> int:
+        """Delete sessions that expire at or before ``now`` and return how many there were."""
+        cursor = await self._connection.execute(
+            "DELETE FROM sessions WHERE expires_at <= ?",
+            (to_text(now),),
+        )
+        await self._connection.commit()
+        return cursor.rowcount
 
 
 class AsyncSQLiteRoleAssignmentStore:
@@ -238,7 +271,7 @@ async def stored_token_hash(connection: aiosqlite.Connection) -> str | None:
 
 
 async def run_demo(connection: aiosqlite.Connection) -> None:
-    """Register, log in, keep a session, check a permission, and log out with aiosqlite."""
+    """Register, log in, check a permission, log out, and clean up sessions with aiosqlite."""
     await create_tables(connection)
     user_store = AsyncSQLiteUserStore(connection)
     session_store = AsyncSQLiteSessionStore(connection)
@@ -295,6 +328,43 @@ async def run_demo(connection: aiosqlite.Connection) -> None:
         print(error)  # Invalid session.
 
     print(await count_sessions(connection))  # 0
+
+    await run_cleanup_demo(connection, session_store, sessions, identity)
+
+
+async def run_cleanup_demo(
+    connection: aiosqlite.Connection,
+    session_store: AsyncSQLiteSessionStore,
+    sessions: AsyncSessionManager,
+    identity: Identity,
+) -> None:
+    """Log a user out everywhere, and delete expired sessions, with aiosqlite."""
+    # Log in on two devices, then log out everywhere, as after a password change.
+    phone = await sessions.create(identity)
+    laptop = await sessions.create(identity)
+    await sessions.revoke_all(identity.id)
+    try:
+        await sessions.validate(phone)
+    except InvalidSessionError as error:
+        print(error)  # Invalid session.
+    try:
+        await sessions.validate(laptop)
+    except InvalidSessionError as error:
+        print(error)  # Invalid session.
+
+    # Expired sessions stay in the table until they are deleted. These two were created
+    # two days ago and were valid for one day.
+    two_days_ago = datetime.now(UTC) - timedelta(days=2)
+    old_sessions = AsyncSessionManager(
+        store=session_store, validity=timedelta(days=1), clock=lambda: two_days_ago
+    )
+    await old_sessions.create(identity)
+    await old_sessions.create(identity)
+    await sessions.create(identity)  # Still valid, so purge_expired keeps it.
+
+    # Run purge_expired on a schedule, for example once an hour, to delete them.
+    print(await sessions.purge_expired())  # 2
+    print(await count_sessions(connection))  # 1
 
 
 async def main() -> None:

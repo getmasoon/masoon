@@ -12,11 +12,12 @@ Run it with:
 
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from masoon import (
     Authenticator,
     Authorizer,
+    Identity,
     InvalidCredentialsError,
     InvalidSessionError,
     Role,
@@ -27,6 +28,15 @@ from masoon import (
     StoredUser,
     UserAlreadyExistsError,
 )
+
+
+def to_text(moment: datetime) -> str:
+    """Return a datetime as ISO 8601 text in UTC, always with microseconds.
+
+    Every stored date has the same format and offset, so SQLite can compare dates as text:
+    ``expires_at <= ?`` is then the same as comparing the datetimes.
+    """
+    return moment.astimezone(UTC).isoformat(timespec="microseconds")
 
 
 def create_tables(connection: sqlite3.Connection) -> None:
@@ -48,6 +58,12 @@ def create_tables(connection: sqlite3.Connection) -> None:
                 expires_at TEXT NOT NULL
             )
         """)
+        # Indexes for revoke_all, which deletes by user, and purge_expired, which deletes
+        # by expiry. Without them, both would read the whole table.
+        connection.execute("CREATE INDEX IF NOT EXISTS sessions_user_id ON sessions (user_id)")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS sessions_expires_at ON sessions (expires_at)"
+        )
         connection.execute("""
             CREATE TABLE IF NOT EXISTS user_roles (
                 user_id TEXT NOT NULL,
@@ -113,7 +129,7 @@ class SQLiteSessionStore:
 
     Implements Masoon's ``SessionStore`` protocol. Masoon passes only hashes of session
     tokens to the store, never the tokens themselves. Dates are stored as ISO 8601 text,
-    which keeps their UTC offset.
+    always in UTC (see ``to_text``).
     """
 
     def __init__(self, connection: sqlite3.Connection) -> None:
@@ -132,8 +148,8 @@ class SQLiteSessionStore:
                     session.token_hash,
                     session.user_id,
                     session.username,
-                    session.created_at.isoformat(),
-                    session.expires_at.isoformat(),
+                    to_text(session.created_at),
+                    to_text(session.expires_at),
                 ),
             )
 
@@ -166,6 +182,23 @@ class SQLiteSessionStore:
                 "DELETE FROM sessions WHERE token_hash = ?",
                 (token_hash,),
             )
+
+    def delete_for_user(self, user_id: str) -> None:
+        """Delete every session of the user. Do nothing if the user has none."""
+        with self._connection:
+            self._connection.execute(
+                "DELETE FROM sessions WHERE user_id = ?",
+                (user_id,),
+            )
+
+    def delete_expired(self, now: datetime) -> int:
+        """Delete sessions that expire at or before ``now`` and return how many there were."""
+        with self._connection:
+            cursor = self._connection.execute(
+                "DELETE FROM sessions WHERE expires_at <= ?",
+                (to_text(now),),
+            )
+        return cursor.rowcount
 
 
 class SQLiteRoleAssignmentStore:
@@ -207,7 +240,7 @@ class SQLiteRoleAssignmentStore:
 
 
 def run_demo(connection: sqlite3.Connection) -> None:
-    """Register, log in, keep a session, check a permission, and log out with SQLite."""
+    """Register, log in, check a permission, log out, and clean up sessions with SQLite."""
     create_tables(connection)
     user_store = SQLiteUserStore(connection)
     session_store = SQLiteSessionStore(connection)
@@ -265,6 +298,44 @@ def run_demo(connection: sqlite3.Connection) -> None:
 
     (remaining,) = connection.execute("SELECT COUNT(*) FROM sessions").fetchone()
     print(remaining)  # 0
+
+    run_cleanup_demo(connection, session_store, sessions, identity)
+
+
+def run_cleanup_demo(
+    connection: sqlite3.Connection,
+    session_store: SQLiteSessionStore,
+    sessions: SessionManager,
+    identity: Identity,
+) -> None:
+    """Log a user out everywhere, and delete expired sessions, with SQLite."""
+    # Log in on two devices, then log out everywhere, as after a password change.
+    phone = sessions.create(identity)
+    laptop = sessions.create(identity)
+    sessions.revoke_all(identity.id)
+    try:
+        sessions.validate(phone)
+    except InvalidSessionError as error:
+        print(error)  # Invalid session.
+    try:
+        sessions.validate(laptop)
+    except InvalidSessionError as error:
+        print(error)  # Invalid session.
+
+    # Expired sessions stay in the table until they are deleted. These two were created
+    # two days ago and were valid for one day.
+    two_days_ago = datetime.now(UTC) - timedelta(days=2)
+    old_sessions = SessionManager(
+        store=session_store, validity=timedelta(days=1), clock=lambda: two_days_ago
+    )
+    old_sessions.create(identity)
+    old_sessions.create(identity)
+    sessions.create(identity)  # Still valid, so purge_expired keeps it.
+
+    # Run purge_expired on a schedule, for example once an hour, to delete them.
+    print(sessions.purge_expired())  # 2
+    (remaining,) = connection.execute("SELECT COUNT(*) FROM sessions").fetchone()
+    print(remaining)  # 1
 
 
 def main() -> None:

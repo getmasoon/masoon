@@ -30,15 +30,29 @@ is below 1.0.0, minor releases may include breaking changes.
   FastAPI and Flask, set the cookie with `SameSite=Lax` or `SameSite=Strict` and check the
   `Origin` header of requests that change data. Applications that already pass
   `use_cookie=False`, or only use the `Authorization: Bearer` header, are not affected.
+- `SessionStore` and `AsyncSessionStore` have two new methods, `delete_for_user(user_id)`
+  and `delete_expired(now)`, used by the new `revoke_all` and `purge_expired`.
+
+  **Upgrading:** if you wrote your own session store, add both methods. `delete_for_user`
+  deletes every session of the user. `delete_expired` deletes every session whose
+  `expires_at` is at or before `now` and returns how many it deleted. See "Sessions in
+  your own database" in the README. The in-memory stores and the SQLite examples already
+  have them.
 
 ### Added
 
+- `SessionManager.revoke_all(user_id)` and `AsyncSessionManager.revoke_all(user_id)`
+  revoke every session of a user, for example after a password change. Before, a
+  session stayed valid until it expired, even after the user was deleted.
+- `SessionManager.purge_expired()` and `AsyncSessionManager.purge_expired()` delete every
+  expired session and return how many were deleted. Before, an expired session was only
+  deleted when its token was used again, so the store grew forever.
+- `InMemorySessionStore` is safe to use from several threads.
 - `MasoonFlask` raises `ValueError` when cookies are used and `cookie_name` is Flask's
   `SESSION_COOKIE_NAME`, and `MasoonDjango` when it is Django's `SESSION_COOKIE_NAME` or
   `CSRF_COOKIE_NAME`.
 - All three integrations raise `TypeError` for a `cookie_name` that is not a string, and
   `ValueError` for an empty one.
-
 - Runnable examples in `examples/` for login, sessions, roles, policies, SQLite and
   aiosqlite stores, and complete FastAPI, Flask, and Django apps. Every example runs in
   the test suite.

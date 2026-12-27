@@ -50,6 +50,17 @@ def _check_validity(validity: timedelta) -> None:
         raise ValueError(msg)
 
 
+def _check_user_id(user_id: str) -> None:
+    """Raise TypeError unless the user ID is a string, and ValueError if it is empty."""
+    if not isinstance(user_id, str):
+        msg = f"user_id must be a string, not {type(user_id).__name__}."
+        raise TypeError(msg)
+
+    if not user_id:
+        msg = "user_id must not be empty."
+        raise ValueError(msg)
+
+
 def _identity_from_session(session: SessionRecord) -> Identity:
     """Return the identity stored in a session record."""
     return Identity(id=session.user_id, username=session.username)
@@ -121,6 +132,29 @@ class SessionManager:
         """Revoke a session token. Revoking an unknown token does nothing."""
         self._store.delete(_hash_token(token))
 
+    def revoke_all(self, user_id: str) -> None:
+        """Revoke every session of the user, logging them out everywhere.
+
+        Call it when a user changes their password, or is deleted or disabled. It also
+        revokes the session of the current request. Revoking the sessions of a user who
+        has none does nothing.
+
+        Raises:
+            TypeError: If the user ID is not a string.
+            ValueError: If the user ID is empty.
+
+        """
+        _check_user_id(user_id)
+        self._store.delete_for_user(user_id)
+
+    def purge_expired(self) -> int:
+        """Delete every expired session from the store and return how many were deleted.
+
+        Expired sessions are already rejected by ``validate``, but they stay in the store
+        until they are used again, so run this on a schedule to keep the store small.
+        """
+        return self._store.delete_expired(self._clock())
+
 
 class AsyncSessionManager:
     """Manage session tokens for authenticated users with an async session store.
@@ -187,3 +221,26 @@ class AsyncSessionManager:
     async def revoke(self, token: str) -> None:
         """Revoke a session token. Revoking an unknown token does nothing."""
         await self._store.delete(_hash_token(token))
+
+    async def revoke_all(self, user_id: str) -> None:
+        """Revoke every session of the user, logging them out everywhere.
+
+        Call it when a user changes their password, or is deleted or disabled. It also
+        revokes the session of the current request. Revoking the sessions of a user who
+        has none does nothing.
+
+        Raises:
+            TypeError: If the user ID is not a string.
+            ValueError: If the user ID is empty.
+
+        """
+        _check_user_id(user_id)
+        await self._store.delete_for_user(user_id)
+
+    async def purge_expired(self) -> int:
+        """Delete every expired session from the store and return how many were deleted.
+
+        Expired sessions are already rejected by ``validate``, but they stay in the store
+        until they are used again, so run this on a schedule to keep the store small.
+        """
+        return await self._store.delete_expired(self._clock())

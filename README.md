@@ -10,8 +10,8 @@ Framework-agnostic authentication and authorization for Python.
 **Available now**
 
 - **Username and password login** with a single `Authenticator`.
-- **Session tokens**: keep users logged in, with expiry and logout. Only a hash of each
-  token is stored.
+- **Session tokens**: keep users logged in, with expiry, logout, logging out everywhere,
+  and cleanup of expired sessions. Only a hash of each token is stored.
 - **Role-based access control**: define roles in code, assign them to users, and check
   permissions. Access is denied by default.
 - **Authorization policies**: combine rules such as "editors, or the post's author" for
@@ -203,6 +203,34 @@ How sessions work:
 - **One error for every failure.** Unknown, expired, and revoked tokens all raise the same
   `InvalidSessionError`, so the error never reveals why a token was rejected.
 - **Revoking is safe to repeat.** Revoking a token that does not exist does nothing.
+
+### Logging out everywhere
+
+`revoke_all` revokes every session of a user, on every device:
+
+```python
+sessions.revoke_all(identity.id)
+```
+
+Call it when a user changes their password, or when you delete or disable an account.
+Otherwise a session created before the change, for example by an attacker who knew the
+old password, keeps working until it expires. `revoke_all` also revokes the session of
+the request that calls it, so create a new session afterwards if the user should stay
+logged in.
+
+### Cleaning up expired sessions
+
+An expired session is rejected and deleted when its token is used again, but a token that
+is never used again stays in the store. `purge_expired` deletes every expired session and
+returns how many it deleted:
+
+```python
+deleted = sessions.purge_expired()
+print(deleted)  # 0
+```
+
+Run it on a schedule, for example once an hour from a cron job or a background task, so
+the session table does not grow forever.
 
 `InMemorySessionStore` loses all sessions when your application restarts. In a real
 application, store sessions in your own database as shown below.
@@ -1094,8 +1122,8 @@ class DatabaseAsyncUserStore:
         return UserRow(id=str(row[0]), username=row[1], hashed_password=row[2])
 ```
 
-`AsyncSessionStore` needs `async def` versions of `add`, `get_by_token_hash`, and
-`delete`, and `AsyncRoleAssignmentStore` needs an `async def get_roles`. The rules are the
+`AsyncSessionStore` needs `async def` versions of `add`, `get_by_token_hash`, `delete`,
+`delete_for_user`, and `delete_expired`, and `AsyncRoleAssignmentStore` needs an `async def get_roles`. The rules are the
 same as for the synchronous stores described below.
 
 ## Using your own database
@@ -1142,22 +1170,28 @@ authenticator = Authenticator(store=DatabaseUserStore(connection), hasher=hasher
 ### Sessions in your own database
 
 `SessionManager` accepts any object that matches the `SessionStore` protocol. Your store
-needs three methods, all working with token hashes:
+needs five methods. Masoon passes them token hashes, never tokens:
 
 | Method | What it does |
 |---|---|
 | `add(session)` | Save a new session. |
 | `get_by_token_hash(token_hash)` | Return the session, or `None` if it does not exist. |
 | `delete(token_hash)` | Delete the session. Do nothing if it does not exist. |
+| `delete_for_user(user_id)` | Delete every session of the user. Used by `revoke_all`. |
+| `delete_expired(now)` | Delete sessions with `expires_at` at or before `now`, and return how many. Used by `purge_expired`. |
 
 A session record has five readable attributes: `token_hash`, `user_id`, and `username`
 are strings, and `created_at` and `expires_at` are timezone-aware `datetime` values in UTC.
 Masoon passes a `StoredSession` to `add`, which you can store as it is.
 
 ```python
-from datetime import datetime
+from datetime import UTC, datetime
 
 from masoon import SessionRecord, StoredSession
+
+
+def to_text(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat(timespec="microseconds")
 
 
 class DatabaseSessionStore:
@@ -1171,8 +1205,8 @@ class DatabaseSessionStore:
                 session.token_hash,
                 session.user_id,
                 session.username,
-                session.created_at.isoformat(),
-                session.expires_at.isoformat(),
+                to_text(session.created_at),
+                to_text(session.expires_at),
             ),
         )
 
@@ -1194,7 +1228,21 @@ class DatabaseSessionStore:
 
     def delete(self, token_hash: str) -> None:
         self._connection.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+    def delete_for_user(self, user_id: str) -> None:
+        self._connection.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+
+    def delete_expired(self, now: datetime) -> int:
+        cursor = self._connection.execute(
+            "DELETE FROM sessions WHERE expires_at <= ?", (to_text(now),)
+        )
+        return cursor.rowcount
 ```
+
+The store writes every date in the same format, UTC with microseconds, so that the
+database can compare dates as text in `delete_expired`. If your database has a real
+timestamp type, use it instead. Index the `user_id` and `expires_at` columns, so that
+`delete_for_user` and `delete_expired` do not read the whole table.
 
 ### Role assignments in your own database
 
