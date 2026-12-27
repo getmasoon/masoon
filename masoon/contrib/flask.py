@@ -13,7 +13,14 @@ from flask import Flask, Response, abort, g, jsonify, request
 
 from masoon.authn.sessions import AsyncSessionManager, SessionManager
 from masoon.authz.rbac import AsyncAuthorizer, Authorizer
-from masoon.contrib._http import FORBIDDEN, NOT_AUTHENTICATED, ErrorResponse, bearer_token
+from masoon.contrib._http import (
+    DEFAULT_COOKIE_NAME,
+    FORBIDDEN,
+    NOT_AUTHENTICATED,
+    ErrorResponse,
+    bearer_token,
+    check_cookie_name,
+)
 from masoon.errors import InvalidSessionError, PermissionDeniedError
 from masoon.types import Identity
 
@@ -65,7 +72,7 @@ class MasoonFlask:
         sessions: SessionManager,
         authorizer: Authorizer | None = None,
         *,
-        cookie_name: str = "session",
+        cookie_name: str = DEFAULT_COOKIE_NAME,
         use_cookie: bool = True,
         app: Flask | None = None,
     ) -> None:
@@ -75,7 +82,9 @@ class MasoonFlask:
             sessions: The session manager used to validate session tokens.
             authorizer: The authorizer used by ``require_permission``. Only needed if
                 your views check permissions.
-            cookie_name: The name of the cookie that holds the session token.
+            cookie_name: The name of the cookie that holds the session token. The
+                default, ``masoon_session``, does not clash with the session
+                cookies of Flask, Starlette, or Django.
             use_cookie: Whether to read the session token from the cookie when there
                 is no bearer header. Set it to ``False`` to accept only the
                 ``Authorization: Bearer`` header, for example for an API whose views
@@ -85,9 +94,13 @@ class MasoonFlask:
                 ``init_app`` later.
 
         Raises:
-            TypeError: If an ``AsyncSessionManager`` or ``AsyncAuthorizer`` is given.
+            TypeError: If an ``AsyncSessionManager`` or ``AsyncAuthorizer`` is given,
+                or ``cookie_name`` is not a string.
+            ValueError: If ``cookie_name`` is empty, or it is the name of Flask's own
+                session cookie (see ``init_app``).
 
         """
+        check_cookie_name(cookie_name)
         if isinstance(sessions, AsyncSessionManager):
             msg = (
                 "MasoonFlask needs a SessionManager, not an AsyncSessionManager. Flask "
@@ -117,7 +130,22 @@ class MasoonFlask:
         ``SessionManager.validate`` itself, returns 401 with
         ``{"detail": "Not authenticated"}`` and a ``WWW-Authenticate: Bearer`` header.
         Without ``init_app``, Flask returns 500 for both errors.
+
+        Raises:
+            ValueError: If cookies are used and ``cookie_name`` is the name of Flask's own
+                session cookie (``SESSION_COOKIE_NAME``). Flask would overwrite the token
+                whenever the application uses ``flask.session``, logging the user out.
+
         """
+        flask_cookie_name = app.config.get("SESSION_COOKIE_NAME")
+        if self._use_cookie and self._cookie_name == flask_cookie_name:
+            msg = (
+                f"cookie_name {self._cookie_name!r} is the name of Flask's session cookie "
+                "(SESSION_COOKIE_NAME). Flask would overwrite the session token. Choose "
+                "another cookie_name, such as the default 'masoon_session'."
+            )
+            raise ValueError(msg)
+
         app.extensions[_EXTENSION_NAME] = self
         app.register_error_handler(PermissionDeniedError, self._handle_permission_denied)
         app.register_error_handler(InvalidSessionError, self._handle_invalid_session)

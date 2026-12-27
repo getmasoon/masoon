@@ -8,7 +8,25 @@ is below 1.0.0, minor releases may include breaking changes.
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- The default `cookie_name` of `MasoonFastAPI`, `MasoonFlask`, and `MasoonDjango` is now
+  `masoon_session` instead of `session`. `session` is also the name of Flask's session
+  cookie and Starlette's `SessionMiddleware` cookie, so an application that used them
+  overwrote the Masoon token and logged its users out.
+
+  **Upgrading:** if your application sets the Masoon token in a cookie, set it under
+  `masoon_session`, or pass the old name with `cookie_name="session"` if you do not use
+  Flask's or Starlette's sessions. Applications that only use the `Authorization: Bearer`
+  header are not affected.
+
 ### Added
+
+- `MasoonFlask` raises `ValueError` when cookies are used and `cookie_name` is Flask's
+  `SESSION_COOKIE_NAME`, and `MasoonDjango` when it is Django's `SESSION_COOKIE_NAME` or
+  `CSRF_COOKIE_NAME`.
+- All three integrations raise `TypeError` for a `cookie_name` that is not a string, and
+  `ValueError` for an empty one.
 
 - Runnable examples in `examples/` for login, sessions, roles, policies, SQLite and
   aiosqlite stores, and complete FastAPI, Flask, and Django apps. Every example runs in

@@ -14,7 +14,13 @@ from fastapi.security import APIKeyCookie, HTTPAuthorizationCredentials, HTTPBea
 
 from masoon.authn.sessions import AsyncSessionManager, SessionManager
 from masoon.authz.rbac import AsyncAuthorizer, Authorizer
-from masoon.contrib._http import FORBIDDEN, NOT_AUTHENTICATED, ErrorResponse
+from masoon.contrib._http import (
+    DEFAULT_COOKIE_NAME,
+    FORBIDDEN,
+    NOT_AUTHENTICATED,
+    ErrorResponse,
+    check_cookie_name,
+)
 from masoon.errors import InvalidSessionError, PermissionDeniedError
 from masoon.types import Identity
 
@@ -127,7 +133,7 @@ class MasoonFastAPI:
         sessions: SessionManager | AsyncSessionManager,
         authorizer: Authorizer | AsyncAuthorizer | None = None,
         *,
-        cookie_name: str = "session",
+        cookie_name: str = DEFAULT_COOKIE_NAME,
         use_cookie: bool = True,
     ) -> None:
         """Initialize the integration.
@@ -138,13 +144,20 @@ class MasoonFastAPI:
             authorizer: The authorizer used by ``require_permission``, either
                 ``Authorizer`` or ``AsyncAuthorizer``. Only needed if your routes
                 check permissions.
-            cookie_name: The name of the cookie that holds the session token.
+            cookie_name: The name of the cookie that holds the session token. The
+                default, ``masoon_session``, does not clash with the session
+                cookies of Flask, Starlette, or Django.
             use_cookie: Whether to read the session token from the cookie when there
                 is no bearer header. Set it to ``False`` to accept only the
                 ``Authorization: Bearer`` header, for example for an API whose views
                 are exempt from CSRF protection.
 
+        Raises:
+            TypeError: If ``cookie_name`` is not a string.
+            ValueError: If ``cookie_name`` is empty.
+
         """
+        check_cookie_name(cookie_name)
         self._authorizer = authorizer
         self._cookie_name = cookie_name
 

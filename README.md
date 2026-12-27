@@ -467,10 +467,14 @@ Authorization: Bearer <access_token>
 How the integration works:
 
 - **Where the token comes from.** The token is read from the `Authorization: Bearer`
-  header. If there is no bearer header, it is read from a cookie named `session`. Change
-  the name with `MasoonFastAPI(sessions, authorizer, cookie_name="...")`, or accept only
-  the bearer header with `use_cookie=False`. If a bearer header is present but invalid,
-  the request is rejected; the cookie is not used instead.
+  header. If there is no bearer header, it is read from a cookie named `masoon_session`.
+  Change the name with `MasoonFastAPI(sessions, authorizer, cookie_name="...")`, or accept
+  only the bearer header with `use_cookie=False`. If a bearer header is present but
+  invalid, the request is rejected; the cookie is not used instead.
+- **Choose a cookie name of its own.** Do not use `session`: Starlette's
+  `SessionMiddleware`, and Flask's `session`, use that name for their own cookie and
+  would overwrite the token. The Flask and Django integrations refuse a `cookie_name`
+  that is their framework's own session cookie.
 - **401 Unauthorized.** A missing, invalid, expired, or revoked token always returns the
   same response, `{"detail": "Not authenticated"}`, with a `WWW-Authenticate: Bearer`
   header. The client cannot tell why the token was rejected.
@@ -750,7 +754,7 @@ Put the route decorator, such as `@app.get`, above the Masoon decorator.
 How the integration works:
 
 - **Same behavior as the FastAPI integration.** The token is read from the
-  `Authorization: Bearer` header, or from a cookie named `session` if there is no bearer
+  `Authorization: Bearer` header, or from a cookie named `masoon_session` if there is no bearer
   header. Change the name with `MasoonFlask(sessions, authorizer, cookie_name="...")`,
   or accept only the bearer header with `use_cookie=False`.
   Responses are identical: 401 with `{"detail": "Not authenticated"}` and a
@@ -891,7 +895,7 @@ urlpatterns = [
 How the integration works:
 
 - **Same behavior as the FastAPI and Flask integrations.** The token is read from the
-  `Authorization: Bearer` header, or from a cookie named `session` if there is no bearer
+  `Authorization: Bearer` header, or from a cookie named `masoon_session` if there is no bearer
   header. Change the name with `MasoonDjango(sessions, authorizer, cookie_name="...")`,
   or accept only the bearer header with `use_cookie=False`.
   Responses are identical: 401 with `{"detail": "Not authenticated"}` and a

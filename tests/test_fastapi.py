@@ -29,6 +29,7 @@ from masoon import (
 from masoon.contrib.fastapi import MasoonFastAPI, add_exception_handlers
 
 COOKIE_NAME = "sid"
+DEFAULT_COOKIE_NAME = "masoon_session"
 NOT_AUTHENTICATED = {"detail": "Not authenticated"}
 ROLES = [Role(name="editor", permissions=frozenset({"posts:edit"}))]
 MODES = ["sync", "async"]
@@ -777,3 +778,62 @@ def test_openapi_documents_only_the_bearer_header_when_use_cookie_is_false() -> 
     schemes = bearer_only.client.get("/openapi.json").json()["components"]["securitySchemes"]
 
     assert set(schemes) == {"HTTPBearer"}
+
+
+# Default cookie name
+
+
+def test_default_cookie_name_is_masoon_session() -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+
+    assert MasoonFastAPI(sessions).cookie_name == DEFAULT_COOKIE_NAME
+
+
+def test_starlette_session_middleware_does_not_log_users_out() -> None:
+    from starlette.middleware.sessions import SessionMiddleware  # noqa: PLC0415
+    from starlette.requests import Request  # noqa: PLC0415
+
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+    masoon = MasoonFastAPI(sessions)
+    fastapi_app = FastAPI()
+    fastapi_app.add_middleware(SessionMiddleware, secret_key="test-secret")
+
+    @fastapi_app.get("/me")
+    def me(identity: Annotated[Identity, Depends(masoon.current_identity)]) -> dict[str, str]:
+        return {"id": identity.id}
+
+    @fastapi_app.get("/remember")
+    def remember(request: Request) -> dict[str, str]:
+        request.session["theme"] = "dark"
+        return {"theme": "dark"}
+
+    client = TestClient(fastapi_app)
+    client.cookies.set(DEFAULT_COOKIE_NAME, sessions.create(Identity(id="1", username="alice")))
+
+    assert client.get("/remember").status_code == status.HTTP_200_OK
+    response = client.get("/me")
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json() == {"id": "1"}
+
+
+def test_openapi_documents_the_default_cookie_name() -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+    masoon = MasoonFastAPI(sessions)
+    fastapi_app = FastAPI()
+
+    @fastapi_app.get("/me")
+    def me(identity: Annotated[Identity, Depends(masoon.current_identity)]) -> dict[str, str]:
+        return {"id": identity.id}
+
+    schemes = fastapi_app.openapi()["components"]["securitySchemes"]
+
+    assert schemes["APIKeyCookie"]["name"] == DEFAULT_COOKIE_NAME
+
+
+@pytest.mark.parametrize(("cookie_name", "error"), [("", ValueError), (None, TypeError)])
+def test_invalid_cookie_name_is_rejected(cookie_name: object, error: type[Exception]) -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+
+    with pytest.raises(error, match="cookie_name"):
+        MasoonFastAPI(sessions, cookie_name=cookie_name)  # ty: ignore[invalid-argument-type]

@@ -55,6 +55,7 @@ from masoon.contrib.flask import MasoonFlask
 urlpatterns: list[URLPattern] = []
 
 COOKIE_NAME = "sid"
+DEFAULT_COOKIE_NAME = "masoon_session"
 NOT_AUTHENTICATED = {"detail": "Not authenticated"}
 FORBIDDEN = {"detail": "Forbidden"}
 ROLES = [Role(name="editor", permissions=frozenset({"posts:edit"}))]
@@ -857,3 +858,35 @@ def test_bearer_header_works_when_use_cookie_is_false(mode: str) -> None:
         response = app.client.get("/me", headers=bearer(app.editor_token))
 
         assert response.status_code == 200
+
+
+# Default cookie name
+
+
+def test_default_cookie_name_is_masoon_session() -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+
+    assert MasoonDjango(sessions).cookie_name == DEFAULT_COOKIE_NAME
+
+
+@pytest.mark.parametrize("cookie_name", ["sessionid", "csrftoken"])
+def test_cookie_names_of_django_are_rejected(cookie_name: str) -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+
+    with pytest.raises(ValueError, match="COOKIE_NAME"):
+        MasoonDjango(sessions, cookie_name=cookie_name)
+
+
+@pytest.mark.parametrize("cookie_name", ["sessionid", "csrftoken"])
+def test_cookie_names_of_django_are_allowed_without_cookies(cookie_name: str) -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+
+    MasoonDjango(sessions, cookie_name=cookie_name, use_cookie=False)
+
+
+@pytest.mark.parametrize(("cookie_name", "error"), [("", ValueError), (None, TypeError)])
+def test_invalid_cookie_name_is_rejected(cookie_name: object, error: type[Exception]) -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+
+    with pytest.raises(error, match="cookie_name"):
+        MasoonDjango(sessions, cookie_name=cookie_name)  # ty: ignore[invalid-argument-type]

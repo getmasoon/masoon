@@ -39,6 +39,31 @@ FORBIDDEN: Final = ErrorResponse(
 """The response for every permission or policy failure."""
 
 
+DEFAULT_COOKIE_NAME: Final = "masoon_session"
+"""The default name of the cookie that holds the session token.
+
+It is deliberately specific to Masoon. Generic names such as ``session`` are already used
+by Flask's ``session`` and Starlette's ``SessionMiddleware``, which would overwrite the
+token and log the user out.
+"""
+
+
+def check_cookie_name(cookie_name: str) -> None:
+    """Raise unless the cookie name is a non-empty string.
+
+    Raises:
+        TypeError: If the cookie name is not a string.
+        ValueError: If the cookie name is empty.
+
+    """
+    if not isinstance(cookie_name, str):
+        msg = f"cookie_name must be a str, not {type(cookie_name).__name__}."
+        raise TypeError(msg)
+    if not cookie_name:
+        msg = "cookie_name must not be empty."
+        raise ValueError(msg)
+
+
 def bearer_token(authorization: str | None) -> str | None:
     """Return the token from an ``Authorization: Bearer <token>`` header, if there is one.
 
