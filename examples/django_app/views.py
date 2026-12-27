@@ -1,7 +1,7 @@
 """A complete Django API protected by Masoon: login, logout, sessions, roles, and policies.
 
-The API uses bearer tokens only (``use_cookie=False``). The views never read session
-cookies, so they can safely be exempt from Django's CSRF protection.
+The API uses bearer tokens only (``use_cookie=False``, the default). The views never read
+session cookies, so they can safely be exempt from Django's CSRF protection.
 
 Run it from the root of the repository with:
 

@@ -794,7 +794,7 @@ def test_starlette_session_middleware_does_not_log_users_out() -> None:
     from starlette.requests import Request  # noqa: PLC0415
 
     sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
-    masoon = MasoonFastAPI(sessions)
+    masoon = MasoonFastAPI(sessions, use_cookie=True)
     fastapi_app = FastAPI()
     fastapi_app.add_middleware(SessionMiddleware, secret_key="test-secret")
 
@@ -819,7 +819,7 @@ def test_starlette_session_middleware_does_not_log_users_out() -> None:
 
 def test_openapi_documents_the_default_cookie_name() -> None:
     sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
-    masoon = MasoonFastAPI(sessions)
+    masoon = MasoonFastAPI(sessions, use_cookie=True)
     fastapi_app = FastAPI()
 
     @fastapi_app.get("/me")
@@ -837,3 +837,44 @@ def test_invalid_cookie_name_is_rejected(cookie_name: object, error: type[Except
 
     with pytest.raises(error, match="cookie_name"):
         MasoonFastAPI(sessions, cookie_name=cookie_name)  # ty: ignore[invalid-argument-type]
+
+
+# Cookies are off by default
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_cookie_is_ignored_by_default(mode: str) -> None:
+    sessions = _session_manager(mode, FakeTime())
+    masoon = MasoonFastAPI(sessions)
+    fastapi_app = FastAPI()
+
+    @fastapi_app.post("/transfer")
+    def transfer(identity: Annotated[Identity, Depends(masoon.current_identity)]) -> dict[str, str]:
+        return {"by": identity.id}
+
+    token = _create_session(sessions, Identity(id="1", username="alice"))
+    client = TestClient(fastapi_app)
+    client.cookies.set(DEFAULT_COOKIE_NAME, token)
+
+    response = client.post("/transfer", headers={"Origin": "https://evil.example"})
+
+    assert_not_authenticated(
+        response.status_code,
+        response.json(),
+        response.headers.get("WWW-Authenticate"),
+    )
+    assert client.post("/transfer", headers=bearer(token)).json() == {"by": "1"}
+
+
+def test_openapi_documents_only_the_bearer_header_by_default() -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+    masoon = MasoonFastAPI(sessions)
+    fastapi_app = FastAPI()
+
+    @fastapi_app.get("/me")
+    def me(identity: Annotated[Identity, Depends(masoon.current_identity)]) -> dict[str, str]:
+        return {"id": identity.id}
+
+    schemes = fastapi_app.openapi()["components"]["securitySchemes"]
+
+    assert set(schemes) == {"HTTPBearer"}

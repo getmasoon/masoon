@@ -57,9 +57,9 @@ class MasoonFlask:
     Inside a protected view, ``current_identity`` and ``current_token`` give the
     identity and the session token of the request.
 
-    The session token is read from the ``Authorization: Bearer <token>`` header, or
-    from a cookie if there is no bearer header and ``use_cookie`` is ``True``. The token
-    is validated only once per request. Responses are the same as those of the FastAPI
+    The session token is read from the ``Authorization: Bearer <token>`` header. With
+    ``use_cookie=True``, it is also read from a cookie when there is no bearer header.
+    The token is validated only once per request. Responses are the same as those of the FastAPI
     integration.
 
     Only the synchronous ``SessionManager`` and ``Authorizer`` are supported. Flask runs
@@ -73,7 +73,7 @@ class MasoonFlask:
         authorizer: Authorizer | None = None,
         *,
         cookie_name: str = DEFAULT_COOKIE_NAME,
-        use_cookie: bool = True,
+        use_cookie: bool = False,
         app: Flask | None = None,
     ) -> None:
         """Initialize the integration.
@@ -85,10 +85,14 @@ class MasoonFlask:
             cookie_name: The name of the cookie that holds the session token. The
                 default, ``masoon_session``, does not clash with the session
                 cookies of Flask, Starlette, or Django.
-            use_cookie: Whether to read the session token from the cookie when there
-                is no bearer header. Set it to ``False`` to accept only the
-                ``Authorization: Bearer`` header, for example for an API whose views
-                are exempt from CSRF protection.
+            use_cookie: Whether to also read the session token from the cookie when
+                there is no bearer header. Defaults to ``False``, so only the
+                ``Authorization: Bearer`` header is accepted. Browsers send cookies
+                automatically, even with requests started by other sites, so set it to
+                ``True`` only together with protection against cross-site request
+                forgery (CSRF): set the cookie with ``SameSite=Lax`` or
+                ``SameSite=Strict`` and check the ``Origin`` header of requests that
+                change data.
             app: The Flask application. If given, ``init_app`` is called with it.
                 Leave it out when you use an application factory, and call
                 ``init_app`` later.

@@ -750,14 +750,16 @@ def trio() -> Iterator[Trio]:
         "viewer": sessions.create(Identity(id="2", username="banana")),
     }
 
-    django_masoon = MasoonDjango(sessions, authorizer, cookie_name=COOKIE_NAME)
+    django_masoon = MasoonDjango(sessions, authorizer, cookie_name=COOKIE_NAME, use_cookie=True)
 
     @django_masoon.require_permission("posts:edit")
     def django_edit(request: HttpRequest) -> HttpResponse:
         return JsonResponse({"id": django_masoon.current_identity(request).id})
 
     flask_app = Flask(__name__)
-    flask_masoon = MasoonFlask(sessions, authorizer, cookie_name=COOKIE_NAME, app=flask_app)
+    flask_masoon = MasoonFlask(
+        sessions, authorizer, cookie_name=COOKIE_NAME, use_cookie=True, app=flask_app
+    )
 
     @flask_app.get("/posts/edit")
     @flask_masoon.require_permission("posts:edit")
@@ -765,7 +767,7 @@ def trio() -> Iterator[Trio]:
         return {"id": flask_masoon.current_identity.id}
 
     fastapi_app = FastAPI()
-    fastapi_masoon = MasoonFastAPI(sessions, authorizer, cookie_name=COOKIE_NAME)
+    fastapi_masoon = MasoonFastAPI(sessions, authorizer, cookie_name=COOKIE_NAME, use_cookie=True)
 
     @fastapi_app.get("/posts/edit")
     def fastapi_edit(
@@ -874,7 +876,7 @@ def test_cookie_names_of_django_are_rejected(cookie_name: str) -> None:
     sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
 
     with pytest.raises(ValueError, match="COOKIE_NAME"):
-        MasoonDjango(sessions, cookie_name=cookie_name)
+        MasoonDjango(sessions, cookie_name=cookie_name, use_cookie=True)
 
 
 @pytest.mark.parametrize("cookie_name", ["sessionid", "csrftoken"])
@@ -890,3 +892,23 @@ def test_invalid_cookie_name_is_rejected(cookie_name: object, error: type[Except
 
     with pytest.raises(error, match="cookie_name"):
         MasoonDjango(sessions, cookie_name=cookie_name)  # ty: ignore[invalid-argument-type]
+
+
+# Cookies are off by default
+
+
+def test_cookie_is_ignored_by_default() -> None:
+    sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
+    masoon = MasoonDjango(sessions, _authorizer("sync"))
+    token = sessions.create(Identity(id="1", username="alice"))
+
+    with override_settings(ROOT_URLCONF=_urlconf(_sync_views(masoon, sessions))):
+        client = Client()
+        client.cookies[DEFAULT_COOKIE_NAME] = token
+
+        response = client.get("/me")
+        with_bearer = client.get("/me", headers=bearer(token))
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Not authenticated"}
+    assert with_bearer.json() == {"id": "1"}

@@ -433,7 +433,7 @@ def login(credentials: LoginRequest) -> dict[str, str]:
     return {"access_token": sessions.create(identity), "token_type": "bearer"}
 
 
-# Works whether the token was sent in the header or in the cookie.
+# Revoke the session. Clearing the cookie matters only if you use use_cookie=True.
 @app.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(
     token: Annotated[str, Depends(masoon.current_token)],
@@ -466,11 +466,16 @@ Authorization: Bearer <access_token>
 
 How the integration works:
 
-- **Where the token comes from.** The token is read from the `Authorization: Bearer`
-  header. If there is no bearer header, it is read from a cookie named `masoon_session`.
-  Change the name with `MasoonFastAPI(sessions, authorizer, cookie_name="...")`, or accept
-  only the bearer header with `use_cookie=False`. If a bearer header is present but
-  invalid, the request is rejected; the cookie is not used instead.
+- **Where the token comes from.** By default, the token is read only from the
+  `Authorization: Bearer` header. To also accept it from a cookie when there is no bearer
+  header, pass `use_cookie=True`; the cookie is named `masoon_session`, and you can change
+  it with `cookie_name="..."`. If a bearer header is present but invalid, the request is
+  rejected; the cookie is not used instead.
+- **Cookies need CSRF protection.** Browsers send cookies with every request, including
+  requests started by other websites, and FastAPI has no protection against cross-site
+  request forgery (CSRF) of its own. That is why cookies are off by default. If you turn
+  them on, set the cookie with `samesite="lax"` or `samesite="strict"`, and check the
+  `Origin` header of requests that change data.
 - **Choose a cookie name of its own.** Do not use `session`: Starlette's
   `SessionMiddleware`, and Flask's `session`, use that name for their own cookie and
   would overwrite the token. The Flask and Django integrations refuse a `cookie_name`
@@ -481,22 +486,24 @@ How the integration works:
 - **403 Forbidden.** A logged-in user without the required permission gets
   `{"detail": "Forbidden"}`. The response does not name the missing permission.
 - **Logging out.** `current_token` returns the validated session token of the request,
-  from the header or the cookie, so a logout route can revoke it. It responds with 401 in
+  from the header, or from the cookie with `use_cookie=True`, so a logout route can revoke
+  it. It responds with 401 in
   the same cases as `current_identity`. `masoon.cookie_name` gives the cookie name, so the
   route can also clear the cookie.
 - **One check per request.** The token is validated only once, even if a route uses
   `current_identity`, `current_token`, and `require_permission` together.
 - **Setup errors.** Calling `require_permission` without passing an `Authorizer` raises
   `ValueError` when your routes are defined, not during a request.
-- **API docs.** Both token locations appear in FastAPI's `/docs` page, so you can test
-  protected routes with the **Authorize** button.
+- **API docs.** The bearer header appears in FastAPI's `/docs` page, and the cookie too
+  with `use_cookie=True`, so you can test protected routes with the **Authorize** button.
 - **Sync or async.** `MasoonFastAPI` accepts `SessionManager` or `AsyncSessionManager`,
   and `Authorizer` or `AsyncAuthorizer`, in any combination. Your routes use the same
   dependencies either way.
 
 ### Validating tokens yourself
 
-`current_identity` reads the token from the `Authorization` header or the session cookie.
+`current_identity` reads the token from the `Authorization` header, and from the cookie with
+`use_cookie=True`.
 If a route gets its token from somewhere else, for example a custom header, call
 `SessionManager.validate` in the route. `add_exception_handlers(app)` turns the
 `InvalidSessionError` it raises into the same 401 response that `current_identity`
@@ -564,9 +571,10 @@ Define the login route with `def`, not `async def`. Password hashing is delibera
 and FastAPI runs `def` routes in a thread pool so that hashing does not block other
 requests.
 
-If you store the token in a cookie instead of returning it, set the cookie with
-`httponly=True`, `secure=True`, and `samesite="lax"` so that scripts cannot read it and it
-is only sent over HTTPS.
+If you store the token in a cookie instead of returning it, create `MasoonFastAPI` with
+`use_cookie=True`, and set the cookie with `httponly=True`, `secure=True`, and
+`samesite="lax"` so that scripts cannot read it, it is only sent over HTTPS, and other
+websites cannot make the browser send it with their requests.
 
 `MasoonFastAPI` is imported from `masoon.contrib.fastapi`, not from `masoon`, so that
 `import masoon` keeps working without FastAPI installed.
@@ -724,7 +732,7 @@ def login() -> tuple[dict[str, str], int]:
     return {"access_token": sessions.create(identity), "token_type": "bearer"}, 200
 
 
-# Works whether the token was sent in the header or in the cookie.
+# Revoke the session. Clearing the cookie matters only if you use use_cookie=True.
 @app.post("/logout")
 @masoon.login_required
 def logout() -> Response:
@@ -753,10 +761,11 @@ Put the route decorator, such as `@app.get`, above the Masoon decorator.
 
 How the integration works:
 
-- **Same behavior as the FastAPI integration.** The token is read from the
-  `Authorization: Bearer` header, or from a cookie named `masoon_session` if there is no bearer
-  header. Change the name with `MasoonFlask(sessions, authorizer, cookie_name="...")`,
-  or accept only the bearer header with `use_cookie=False`.
+- **Same behavior as the FastAPI integration.** By default, the token is read only from
+  the `Authorization: Bearer` header. Pass `use_cookie=True` to also accept it from a
+  cookie named `masoon_session` when there is no bearer header, and change the name with
+  `cookie_name="..."`. Flask has no CSRF protection of its own, so follow the cookie
+  advice in the FastAPI section if you turn cookies on.
   Responses are identical: 401 with `{"detail": "Not authenticated"}` and a
   `WWW-Authenticate: Bearer` header for every authentication failure, and 403 with
   `{"detail": "Forbidden"}` for every permission failure.
@@ -776,8 +785,9 @@ How the integration works:
   which does not work with async database connections. You can still protect `async def`
   views, which needs Flask's async extra: `pip install 'flask[async]'`.
 
-As with FastAPI, if you store the token in a cookie, set it with `httponly=True`,
-`secure=True`, and `samesite="Lax"`.
+As with FastAPI, if you store the token in a cookie, create `MasoonFlask` with
+`use_cookie=True`, and set the cookie with `httponly=True`, `secure=True`, and
+`samesite="Lax"`.
 
 `MasoonFlask` is imported from `masoon.contrib.flask`, not from `masoon`, so that
 `import masoon` keeps working without Flask installed.
@@ -842,9 +852,9 @@ authorizer = Authorizer(
     assignments=assignments,
 )
 
-# This API only accepts bearer tokens. use_cookie=False makes Masoon ignore cookies, so
-# the views below can safely be exempt from CSRF protection. See "CSRF" below.
-masoon = MasoonDjango(sessions, authorizer, use_cookie=False)
+# This API only accepts bearer tokens. Masoon ignores cookies by default, so the views
+# below can safely be exempt from CSRF protection. See "CSRF" below.
+masoon = MasoonDjango(sessions, authorizer)
 
 
 @csrf_exempt
@@ -894,10 +904,10 @@ urlpatterns = [
 
 How the integration works:
 
-- **Same behavior as the FastAPI and Flask integrations.** The token is read from the
-  `Authorization: Bearer` header, or from a cookie named `masoon_session` if there is no bearer
-  header. Change the name with `MasoonDjango(sessions, authorizer, cookie_name="...")`,
-  or accept only the bearer header with `use_cookie=False`.
+- **Same behavior as the FastAPI and Flask integrations.** By default, the token is read
+  only from the `Authorization: Bearer` header. Pass `use_cookie=True` to also accept it
+  from a cookie named `masoon_session` when there is no bearer header, and change the name
+  with `cookie_name="..."`.
   Responses are identical: 401 with `{"detail": "Not authenticated"}` and a
   `WWW-Authenticate: Bearer` header for every authentication failure, and 403 with
   `{"detail": "Forbidden"}` for every permission failure.
@@ -943,10 +953,10 @@ any view that accepts the token from a cookie: browsers send cookies with every 
 including requests started by other websites, and CSRF protection is what stops those.
 
 A token in the `Authorization` header cannot be sent by another website, so a view that
-accepts only bearer tokens can be marked `@csrf_exempt`. Create `MasoonDjango` with
-`use_cookie=False` before you do: Masoon then ignores cookies completely, so an exempt view
-can never be authenticated by a cookie, even if your application sets one later. With the
-default `use_cookie=True`, keep CSRF protection on.
+accepts only bearer tokens can be marked `@csrf_exempt`. That is safe with the default
+`use_cookie=False`: Masoon then ignores cookies completely, so an exempt view can never be
+authenticated by a cookie, even if your application sets one later. If you create
+`MasoonDjango` with `use_cookie=True`, keep CSRF protection on.
 
 `MasoonDjango` and `MasoonMiddleware` are imported from `masoon.contrib.django`, not from
 `masoon`, so that `import masoon` keeps working without Django installed.

@@ -117,9 +117,9 @@ class MasoonFastAPI:
     - ``require_permission(permission)`` also responds with 403 unless the user has
       the permission.
 
-    The session token is read from the ``Authorization: Bearer <token>`` header, or
-    from a cookie if the header is not present and ``use_cookie`` is ``True``. The
-    token is validated only once per request, even if a route uses several of these
+    The session token is read from the ``Authorization: Bearer <token>`` header. With
+    ``use_cookie=True``, it is also read from a cookie when the header is not present.
+    The token is validated only once per request, even if a route uses several of these
     dependencies.
 
     Both the synchronous and the async session managers and authorizers are
@@ -134,7 +134,7 @@ class MasoonFastAPI:
         authorizer: Authorizer | AsyncAuthorizer | None = None,
         *,
         cookie_name: str = DEFAULT_COOKIE_NAME,
-        use_cookie: bool = True,
+        use_cookie: bool = False,
     ) -> None:
         """Initialize the integration.
 
@@ -147,10 +147,14 @@ class MasoonFastAPI:
             cookie_name: The name of the cookie that holds the session token. The
                 default, ``masoon_session``, does not clash with the session
                 cookies of Flask, Starlette, or Django.
-            use_cookie: Whether to read the session token from the cookie when there
-                is no bearer header. Set it to ``False`` to accept only the
-                ``Authorization: Bearer`` header, for example for an API whose views
-                are exempt from CSRF protection.
+            use_cookie: Whether to also read the session token from the cookie when
+                there is no bearer header. Defaults to ``False``, so only the
+                ``Authorization: Bearer`` header is accepted. Browsers send cookies
+                automatically, even with requests started by other sites, so set it to
+                ``True`` only together with protection against cross-site request
+                forgery (CSRF): set the cookie with ``SameSite=Lax`` or
+                ``SameSite=Strict`` and check the ``Origin`` header of requests that
+                change data.
 
         Raises:
             TypeError: If ``cookie_name`` is not a string.

@@ -19,6 +19,17 @@ is below 1.0.0, minor releases may include breaking changes.
   `masoon_session`, or pass the old name with `cookie_name="session"` if you do not use
   Flask's or Starlette's sessions. Applications that only use the `Authorization: Bearer`
   header are not affected.
+- `MasoonFastAPI`, `MasoonFlask`, and `MasoonDjango` now default to `use_cookie=False`
+  and read the session token only from the `Authorization: Bearer` header. Browsers send
+  cookies with every request, including requests started by other websites, and FastAPI
+  and Flask have no protection against cross-site request forgery (CSRF) of their own, so
+  reading cookies by default let other websites act as a logged-in user.
+
+  **Upgrading:** if your clients send the token in a cookie, pass `use_cookie=True`, and
+  protect the routes against CSRF: with Django, keep `CsrfViewMiddleware` enabled; with
+  FastAPI and Flask, set the cookie with `SameSite=Lax` or `SameSite=Strict` and check the
+  `Origin` header of requests that change data. Applications that already pass
+  `use_cookie=False`, or only use the `Authorization: Bearer` header, are not affected.
 
 ### Added
 
