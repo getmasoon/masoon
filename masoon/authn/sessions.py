@@ -5,6 +5,7 @@ import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
+from masoon._text import is_valid_text, require_string
 from masoon.errors import InvalidSessionError
 from masoon.storage.memory import StoredSession
 from masoon.storage.protocols import AsyncSessionStore, SessionRecord, SessionStore
@@ -51,13 +52,21 @@ def _check_validity(validity: timedelta) -> None:
 
 
 def _check_user_id(user_id: str) -> None:
-    """Raise TypeError unless the user ID is a string, and ValueError if it is empty."""
-    if not isinstance(user_id, str):
-        msg = f"user_id must be a string, not {type(user_id).__name__}."
-        raise TypeError(msg)
+    """Check a user ID before it is passed to the session store.
+
+    Raises:
+        TypeError: If the user ID is not a string.
+        ValueError: If the user ID is empty or cannot be encoded as UTF-8.
+
+    """
+    require_string(user_id, "user_id")
 
     if not user_id:
         msg = "user_id must not be empty."
+        raise ValueError(msg)
+
+    if not is_valid_text(user_id):
+        msg = "user_id must be valid text that can be encoded as UTF-8."
         raise ValueError(msg)
 
 
@@ -113,9 +122,16 @@ class SessionManager:
         Expired sessions are deleted from the store.
 
         Raises:
-            InvalidSessionError: If the token is unknown, expired, or revoked.
+            InvalidSessionError: If the token is unknown, expired, or revoked, or
+                cannot be encoded as UTF-8.
+            TypeError: If the token is not a string.
 
         """
+        require_string(token, "token")
+
+        if not is_valid_text(token):
+            raise InvalidSessionError
+
         token_hash = _hash_token(token)
         session = self._store.get_by_token_hash(token_hash)
 
@@ -129,7 +145,20 @@ class SessionManager:
         return _identity_from_session(session)
 
     def revoke(self, token: str) -> None:
-        """Revoke a session token. Revoking an unknown token does nothing."""
+        """Revoke a session token.
+
+        Revoking an unknown token does nothing. A token that cannot be encoded as UTF-8
+        can never be a stored session, so it is ignored in the same way.
+
+        Raises:
+            TypeError: If the token is not a string.
+
+        """
+        require_string(token, "token")
+
+        if not is_valid_text(token):
+            return
+
         self._store.delete(_hash_token(token))
 
     def revoke_all(self, user_id: str) -> None:
@@ -141,7 +170,7 @@ class SessionManager:
 
         Raises:
             TypeError: If the user ID is not a string.
-            ValueError: If the user ID is empty.
+            ValueError: If the user ID is empty or cannot be encoded as UTF-8.
 
         """
         _check_user_id(user_id)
@@ -203,9 +232,16 @@ class AsyncSessionManager:
         Expired sessions are deleted from the store.
 
         Raises:
-            InvalidSessionError: If the token is unknown, expired, or revoked.
+            InvalidSessionError: If the token is unknown, expired, or revoked, or
+                cannot be encoded as UTF-8.
+            TypeError: If the token is not a string.
 
         """
+        require_string(token, "token")
+
+        if not is_valid_text(token):
+            raise InvalidSessionError
+
         token_hash = _hash_token(token)
         session = await self._store.get_by_token_hash(token_hash)
 
@@ -219,7 +255,20 @@ class AsyncSessionManager:
         return _identity_from_session(session)
 
     async def revoke(self, token: str) -> None:
-        """Revoke a session token. Revoking an unknown token does nothing."""
+        """Revoke a session token.
+
+        Revoking an unknown token does nothing. A token that cannot be encoded as UTF-8
+        can never be a stored session, so it is ignored in the same way.
+
+        Raises:
+            TypeError: If the token is not a string.
+
+        """
+        require_string(token, "token")
+
+        if not is_valid_text(token):
+            return
+
         await self._store.delete(_hash_token(token))
 
     async def revoke_all(self, user_id: str) -> None:
@@ -231,7 +280,7 @@ class AsyncSessionManager:
 
         Raises:
             TypeError: If the user ID is not a string.
-            ValueError: If the user ID is empty.
+            ValueError: If the user ID is empty or cannot be encoded as UTF-8.
 
         """
         _check_user_id(user_id)

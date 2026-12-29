@@ -4,6 +4,7 @@ import asyncio
 import secrets
 from typing import Final
 
+from masoon._text import is_valid_text, require_string
 from masoon.authn.passwords import PasswordHasher
 from masoon.errors import InvalidCredentialsError
 from masoon.storage.protocols import AsyncUserStore, UserStore
@@ -16,22 +17,6 @@ _PLACEHOLDER_PASSWORD: Final = secrets.token_urlsafe(32)
 def _create_dummy_hash(hasher: PasswordHasher) -> str:
     """Return a hash of a random value, used to verify passwords for unknown users."""
     return hasher.hash_password(password=secrets.token_urlsafe(32))
-
-
-def _is_valid_text(*values: str) -> bool:
-    """Return whether every value can be encoded as UTF-8.
-
-    A string can contain lone surrogates, such as U+D800, for example when a JSON
-    request escapes one. They cannot be encoded as UTF-8, so password hashers and
-    databases fail on them. Such credentials can never match a stored user and are
-    treated as invalid.
-    """
-    try:
-        for value in values:
-            value.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return True
 
 
 class Authenticator:
@@ -54,9 +39,13 @@ class Authenticator:
             InvalidCredentialsError: If the username does not exist, the password is
                 wrong, or either cannot be encoded as UTF-8. All cases raise the same
                 error.
+            TypeError: If the username or the password is not a string.
 
         """
-        if not _is_valid_text(username, password):
+        require_string(username, "username")
+        require_string(password, "password")
+
+        if not is_valid_text(username, password):
             self._hasher.verify_password(
                 password=_PLACEHOLDER_PASSWORD,
                 hashed_password=self._dummy_hash,
@@ -111,9 +100,13 @@ class AsyncAuthenticator:
             InvalidCredentialsError: If the username does not exist, the password is
                 wrong, or either cannot be encoded as UTF-8. All cases raise the same
                 error.
+            TypeError: If the username or the password is not a string.
 
         """
-        if not _is_valid_text(username, password):
+        require_string(username, "username")
+        require_string(password, "password")
+
+        if not is_valid_text(username, password):
             await self._verify(password=_PLACEHOLDER_PASSWORD, hashed_password=self._dummy_hash)
             raise InvalidCredentialsError
 

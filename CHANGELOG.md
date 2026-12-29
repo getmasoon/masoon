@@ -57,6 +57,16 @@ is below 1.0.0, minor releases may include breaking changes.
   aiosqlite stores, and complete FastAPI, Flask, and Django apps. Every example runs in
   the test suite.
 
+### Fixed
+
+- `SessionManager.validate` and `AsyncSessionManager.validate` raise
+  `InvalidSessionError` for a token that cannot be encoded as UTF-8, such as one with a
+  lone surrogate sent in a JSON body, instead of crashing with `UnicodeEncodeError`.
+  `revoke` ignores such a token, and `revoke_all` raises `ValueError` for such a user ID.
+- The authenticators and session managers raise `TypeError` for a username, password, or
+  token that is not a string, with a message that names the parameter, instead of
+  `AttributeError`.
+
 ## [0.10.0] - 2026-12-14
 
 ### Added
