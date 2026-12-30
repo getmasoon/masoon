@@ -23,10 +23,50 @@ def _index_roles(roles: Iterable[Role]) -> dict[str, Role]:
     return roles_by_name
 
 
-def _collect_permissions(roles: Mapping[str, Role], role_names: Iterable[str]) -> frozenset[str]:
-    """Return the combined permissions of the named roles, ignoring undefined role names."""
+def _collect_permissions(
+    roles: Mapping[str, Role], role_names: object, user_id: str
+) -> frozenset[str]:
+    """Return the combined permissions of the named roles, ignoring undefined role names.
+
+    Args:
+        roles: The defined roles, indexed by name.
+        role_names: What the role assignment store returned for the user. It is
+            checked here, because a store can return anything at runtime.
+        user_id: The ID of the user, named in error messages.
+
+    Raises:
+        TypeError: If ``role_names`` is a single string or bytes, is not a collection,
+            or contains a role name that is not a string. A single string would
+            otherwise be read one character at a time, so ``"editor"`` would be
+            checked as the roles ``e``, ``d``, ``i``, ``t``, ``o``, and ``r``.
+
+    """
+    if isinstance(role_names, (str, bytes)):
+        msg = (
+            f"get_roles returned {type(role_names).__name__} for user '{user_id}'; "
+            "return a collection of role names, such as a set, not a single string."
+        )
+        raise TypeError(msg)
+
+    if not isinstance(role_names, Iterable):
+        msg = (
+            f"get_roles returned {type(role_names).__name__} for user '{user_id}'; "
+            "return a collection of role names, such as a set."
+        )
+        raise TypeError(msg)
+
+    # Read the names once, so a generator is not used up by the checks.
+    names: list[object] = list(role_names)
+    for name in names:
+        if not isinstance(name, str):
+            msg = (
+                f"get_roles returned a role name of type {type(name).__name__} for user "
+                f"'{user_id}'; role names must be strings."
+            )
+            raise TypeError(msg)
+
     permissions: set[str] = set()
-    for role_name in role_names:
+    for role_name in names:
         role = roles.get(role_name)
         if role is not None:
             permissions |= role.permissions
@@ -57,11 +97,22 @@ class Authorizer:
         """Return every permission granted to the identity through its roles.
 
         Role names that are not defined are ignored.
+
+        Raises:
+            TypeError: If the role assignment store does not return a collection of
+                role names, for example a single role name as a string.
+
         """
-        return _collect_permissions(self._roles, self._assignments.get_roles(identity.id))
+        role_names = self._assignments.get_roles(identity.id)
+        return _collect_permissions(self._roles, role_names, identity.id)
 
     def has_permission(self, identity: Identity, permission: str) -> bool:
-        """Return whether the identity has the permission."""
+        """Return whether the identity has the permission.
+
+        Raises:
+            TypeError: See ``permissions_for``.
+
+        """
         return permission in self.permissions_for(identity)
 
     def require(self, identity: Identity, permission: str) -> None:
@@ -69,6 +120,7 @@ class Authorizer:
 
         Raises:
             PermissionDeniedError: If the identity does not have the permission.
+            TypeError: See ``permissions_for``.
 
         """
         if not self.has_permission(identity, permission):
@@ -99,12 +151,22 @@ class AsyncAuthorizer:
         """Return every permission granted to the identity through its roles.
 
         Role names that are not defined are ignored.
+
+        Raises:
+            TypeError: If the role assignment store does not return a collection of
+                role names, for example a single role name as a string.
+
         """
         role_names = await self._assignments.get_roles(identity.id)
-        return _collect_permissions(self._roles, role_names)
+        return _collect_permissions(self._roles, role_names, identity.id)
 
     async def has_permission(self, identity: Identity, permission: str) -> bool:
-        """Return whether the identity has the permission."""
+        """Return whether the identity has the permission.
+
+        Raises:
+            TypeError: See ``permissions_for``.
+
+        """
         return permission in await self.permissions_for(identity)
 
     async def require(self, identity: Identity, permission: str) -> None:
@@ -112,6 +174,7 @@ class AsyncAuthorizer:
 
         Raises:
             PermissionDeniedError: If the identity does not have the permission.
+            TypeError: See ``permissions_for``.
 
         """
         if not await self.has_permission(identity, permission):

@@ -38,6 +38,15 @@ is below 1.0.0, minor releases may include breaking changes.
   `expires_at` is at or before `now` and returns how many it deleted. See "Sessions in
   your own database" in the README. The in-memory stores and the SQLite examples already
   have them.
+- `Authorizer` and `AsyncAuthorizer` raise `TypeError` when `get_roles` of the role
+  assignment store returns a single string, bytes, something that is not a collection,
+  or a role name that is not a string. This also applies to `has_permission`, `require`,
+  and the policies that use them. Before, a single string was read one character at a
+  time, so `"editor"` was checked as the roles `e`, `d`, `i`, `t`, `o`, and `r` and could
+  grant the permissions of an unrelated role.
+
+  **Upgrading:** make `get_roles` return a collection of role names, such as a set, even
+  when the user has only one role.
 
 ### Added
 

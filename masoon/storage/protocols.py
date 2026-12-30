@@ -113,7 +113,9 @@ class RoleAssignmentStore(Protocol):
     def get_roles(self, user_id: str) -> frozenset[str]:
         """Return the names of the roles assigned to the user.
 
-        Return an empty set if the user has no roles.
+        Return a collection of role names, such as a set, even when the user has only
+        one role: never a single role name as a string. Return an empty set if the user
+        has no roles.
         """
         ...
 
@@ -171,6 +173,8 @@ class AsyncRoleAssignmentStore(Protocol):
     async def get_roles(self, user_id: str) -> frozenset[str]:
         """Return the names of the roles assigned to the user.
 
-        Return an empty set if the user has no roles.
+        Return a collection of role names, such as a set, even when the user has only
+        one role: never a single role name as a string. Return an empty set if the user
+        has no roles.
         """
         ...
