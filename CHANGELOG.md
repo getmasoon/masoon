@@ -47,6 +47,15 @@ is below 1.0.0, minor releases may include breaking changes.
 
   **Upgrading:** make `get_roles` return a collection of role names, such as a set, even
   when the user has only one role.
+- `SessionManager` and `AsyncSessionManager` raise `TypeError` when the clock returns a
+  datetime without a timezone (a naive datetime) or a value that is not a datetime, and
+  when the session store returns such an `expires_at`. The message says whether the
+  clock or the store is wrong. Before, a naive `expires_at` failed with Python's own
+  comparison error on every request, and a naive clock silently stored naive times.
+
+  **Upgrading:** return timezone-aware datetimes from custom clocks, for example
+  `datetime.now(UTC)`, and make your session store save and return `expires_at` with its
+  timezone. Any timezone works, not only UTC.
 
 ### Added
 

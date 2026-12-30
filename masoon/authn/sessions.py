@@ -4,12 +4,16 @@ import hashlib
 import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Final
 
 from masoon._text import is_valid_text, require_string
 from masoon.errors import InvalidSessionError
 from masoon.storage.memory import StoredSession
 from masoon.storage.protocols import AsyncSessionStore, SessionRecord, SessionStore
 from masoon.types import Identity
+
+_CLOCK_TIME: Final = "The clock's time"
+_STORE_EXPIRES_AT: Final = "expires_at from the session store"
 
 
 def _utc_now() -> datetime:
@@ -49,6 +53,33 @@ def _check_validity(validity: timedelta) -> None:
     if validity <= timedelta(0):
         msg = "Session validity must be positive."
         raise ValueError(msg)
+
+
+def _check_aware(value: object, description: str) -> None:
+    """Check that a datetime from the clock or the session store has a timezone.
+
+    Python cannot compare a datetime without a timezone (a naive datetime) with one that
+    has a timezone, and many databases drop the timezone when they store a datetime.
+
+    Args:
+        value: The value to check.
+        description: What the value is, used at the start of the error message.
+
+    Raises:
+        TypeError: If the value is not a datetime, or is a naive datetime.
+
+    """
+    if not isinstance(value, datetime):
+        msg = f"{description} must be a datetime, not {type(value).__name__}."
+        raise TypeError(msg)
+
+    # A datetime is naive when utcoffset() is None, even if it has a tzinfo object.
+    if value.utcoffset() is None:
+        msg = (
+            f"{description} must be timezone-aware. Return a datetime with a timezone, "
+            "such as datetime.now(UTC)."
+        )
+        raise TypeError(msg)
 
 
 def _check_user_id(user_id: str) -> None:
@@ -94,8 +125,9 @@ class SessionManager:
         Args:
             store: The session store that keeps session records.
             validity: How long a session stays valid after it is created.
-            clock: A function that returns the current time in UTC. Defaults to the
-                system clock. Pass a custom clock in tests to control time.
+            clock: A function that returns the current time as a timezone-aware
+                datetime. Defaults to the system clock, in UTC. Pass a custom clock in
+                tests to control time.
 
         Raises:
             ValueError: If the validity is zero or negative.
@@ -111,8 +143,13 @@ class SessionManager:
 
         The token is returned only here. Store it on the client, for example in a
         cookie, because it cannot be recovered later.
+
+        Raises:
+            TypeError: If the clock returns a naive datetime or a value that is not a
+                datetime.
+
         """
-        token, session = _new_session(identity, self._clock(), self._validity)
+        token, session = _new_session(identity, self._now(), self._validity)
         self._store.add(session)
         return token
 
@@ -124,7 +161,8 @@ class SessionManager:
         Raises:
             InvalidSessionError: If the token is unknown, expired, or revoked, or
                 cannot be encoded as UTF-8.
-            TypeError: If the token is not a string.
+            TypeError: If the token is not a string, or if the clock or the session
+                store returns a naive datetime or a value that is not a datetime.
 
         """
         require_string(token, "token")
@@ -138,7 +176,8 @@ class SessionManager:
         if session is None:
             raise InvalidSessionError
 
-        if _is_expired(session, self._clock()):
+        _check_aware(session.expires_at, _STORE_EXPIRES_AT)
+        if _is_expired(session, self._now()):
             self._store.delete(token_hash)
             raise InvalidSessionError
 
@@ -181,8 +220,19 @@ class SessionManager:
 
         Expired sessions are already rejected by ``validate``, but they stay in the store
         until they are used again, so run this on a schedule to keep the store small.
+
+        Raises:
+            TypeError: If the clock returns a naive datetime or a value that is not a
+                datetime.
+
         """
-        return self._store.delete_expired(self._clock())
+        return self._store.delete_expired(self._now())
+
+    def _now(self) -> datetime:
+        """Return the current time from the clock, after checking it has a timezone."""
+        now = self._clock()
+        _check_aware(now, _CLOCK_TIME)
+        return now
 
 
 class AsyncSessionManager:
@@ -204,8 +254,9 @@ class AsyncSessionManager:
         Args:
             store: The async session store that keeps session records.
             validity: How long a session stays valid after it is created.
-            clock: A function that returns the current time in UTC. Defaults to the
-                system clock. Pass a custom clock in tests to control time.
+            clock: A function that returns the current time as a timezone-aware
+                datetime. Defaults to the system clock, in UTC. Pass a custom clock in
+                tests to control time.
 
         Raises:
             ValueError: If the validity is zero or negative.
@@ -221,8 +272,13 @@ class AsyncSessionManager:
 
         The token is returned only here. Store it on the client, for example in a
         cookie, because it cannot be recovered later.
+
+        Raises:
+            TypeError: If the clock returns a naive datetime or a value that is not a
+                datetime.
+
         """
-        token, session = _new_session(identity, self._clock(), self._validity)
+        token, session = _new_session(identity, self._now(), self._validity)
         await self._store.add(session)
         return token
 
@@ -234,7 +290,8 @@ class AsyncSessionManager:
         Raises:
             InvalidSessionError: If the token is unknown, expired, or revoked, or
                 cannot be encoded as UTF-8.
-            TypeError: If the token is not a string.
+            TypeError: If the token is not a string, or if the clock or the session
+                store returns a naive datetime or a value that is not a datetime.
 
         """
         require_string(token, "token")
@@ -248,7 +305,8 @@ class AsyncSessionManager:
         if session is None:
             raise InvalidSessionError
 
-        if _is_expired(session, self._clock()):
+        _check_aware(session.expires_at, _STORE_EXPIRES_AT)
+        if _is_expired(session, self._now()):
             await self._store.delete(token_hash)
             raise InvalidSessionError
 
@@ -291,5 +349,16 @@ class AsyncSessionManager:
 
         Expired sessions are already rejected by ``validate``, but they stay in the store
         until they are used again, so run this on a schedule to keep the store small.
+
+        Raises:
+            TypeError: If the clock returns a naive datetime or a value that is not a
+                datetime.
+
         """
-        return await self._store.delete_expired(self._clock())
+        return await self._store.delete_expired(self._now())
+
+    def _now(self) -> datetime:
+        """Return the current time from the clock, after checking it has a timezone."""
+        now = self._clock()
+        _check_aware(now, _CLOCK_TIME)
+        return now
