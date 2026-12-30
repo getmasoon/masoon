@@ -92,6 +92,9 @@ is below 1.0.0, minor releases may include breaking changes.
 - `Argon2PasswordHasher.verify_password` raises Masoon's `InvalidHashError` for a hash
   that is not an Argon2 hash, cannot be decoded, or has parameters Argon2 cannot use,
   instead of argon2's own `InvalidHashError` or `VerificationError`.
+- `Role` raises `TypeError` for a name that is not a string and `ValueError` for a name
+  that is empty or only whitespace. Before, such a role was accepted, but it could never
+  match a role name from a role assignment store.
 
 ## [0.10.0] - 2026-12-14
 
