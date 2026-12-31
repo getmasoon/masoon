@@ -95,7 +95,8 @@ is below 1.0.0, minor releases may include breaking changes.
   or cannot be used as a failed login: they raise `InvalidCredentialsError`, the same
   error as for a wrong password, instead of letting the hasher's error become a 500. A
   dummy hash is still verified, so the login takes as long as any other, and a warning
-  with the user ID, but never the hash, is logged to the `masoon` logger.
+  with the user ID, but never the hash, is logged to the `masoon` logger. See "Logging"
+  in the README.
 - `Argon2PasswordHasher.verify_password` raises Masoon's `InvalidHashError` for a hash
   that is not an Argon2 hash, cannot be decoded, or has parameters Argon2 cannot use,
   instead of argon2's own `InvalidHashError` or `VerificationError`.
