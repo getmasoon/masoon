@@ -56,6 +56,13 @@ is below 1.0.0, minor releases may include breaking changes.
   **Upgrading:** return timezone-aware datetimes from custom clocks, for example
   `datetime.now(UTC)`, and make your session store save and return `expires_at` with its
   timezone. Any timezone works, not only UTC.
+- `SessionManager` and `AsyncSessionManager` accept a `validity` of at most 3650 days,
+  about 10 years, available as `masoon.authn.sessions.MAX_SESSION_VALIDITY`. A longer
+  validity raises `ValueError` when the manager is created.
+
+  **Upgrading:** use a validity of at most 3650 days. For users who should stay logged
+  in for a long time, create a new session when they come back instead of making one
+  session last for years.
 
 ### Added
 
@@ -92,6 +99,12 @@ is below 1.0.0, minor releases may include breaking changes.
 - `Argon2PasswordHasher.verify_password` raises Masoon's `InvalidHashError` for a hash
   that is not an Argon2 hash, cannot be decoded, or has parameters Argon2 cannot use,
   instead of argon2's own `InvalidHashError` or `VerificationError`.
+- `SessionManager` and `AsyncSessionManager` raise `ValueError` when they are created
+  with a validity too long to add to the current time, such as `timedelta.max`, instead
+  of creating the manager and then raising `OverflowError` at the first login. A
+  `validity` that is not a `timedelta`, such as `3600` meant as seconds, raises
+  `TypeError` that names its type and shows an example, instead of Python's own
+  comparison error.
 - `Role` raises `TypeError` for a name that is not a string and `ValueError` for a name
   that is empty or only whitespace. Before, such a role was accepted, but it could never
   match a role name from a role assignment store.

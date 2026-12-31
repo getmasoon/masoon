@@ -12,6 +12,14 @@ from masoon.storage.memory import StoredSession
 from masoon.storage.protocols import AsyncSessionStore, SessionRecord, SessionStore
 from masoon.types import Identity
 
+MAX_SESSION_VALIDITY: Final = timedelta(days=3650)
+"""The longest validity a session manager accepts: 3650 days, about 10 years.
+
+A longer validity is almost always a mistake, such as a number of seconds written as
+days. The limit also keeps ``now + validity`` far from the largest date Python can
+represent, so creating a session cannot overflow with the system clock.
+"""
+
 _CLOCK_TIME: Final = "The clock's time"
 _STORE_EXPIRES_AT: Final = "expires_at from the session store"
 
@@ -48,10 +56,31 @@ def _is_expired(session: SessionRecord, now: datetime) -> bool:
     return now >= session.expires_at
 
 
-def _check_validity(validity: timedelta) -> None:
-    """Raise ValueError unless the session validity is positive."""
+def _check_validity(validity: object) -> None:
+    """Check the session validity when a session manager is created.
+
+    Checking it here, and not when a session is created, means a wrong validity fails
+    when the application starts instead of during a user's login.
+
+    Raises:
+        TypeError: If the validity is not a timedelta.
+        ValueError: If the validity is zero, negative, or longer than
+            ``MAX_SESSION_VALIDITY``.
+
+    """
+    if not isinstance(validity, timedelta):
+        msg = (
+            f"validity must be a timedelta, not {type(validity).__name__}. "
+            "For example, use timedelta(hours=1)."
+        )
+        raise TypeError(msg)
+
     if validity <= timedelta(0):
         msg = "Session validity must be positive."
+        raise ValueError(msg)
+
+    if validity > MAX_SESSION_VALIDITY:
+        msg = f"Session validity must be at most {MAX_SESSION_VALIDITY.days} days."
         raise ValueError(msg)
 
 
@@ -124,13 +153,16 @@ class SessionManager:
 
         Args:
             store: The session store that keeps session records.
-            validity: How long a session stays valid after it is created.
+            validity: How long a session stays valid after it is created. It must be
+                positive and at most ``MAX_SESSION_VALIDITY``, 3650 days.
             clock: A function that returns the current time as a timezone-aware
                 datetime. Defaults to the system clock, in UTC. Pass a custom clock in
                 tests to control time.
 
         Raises:
-            ValueError: If the validity is zero or negative.
+            TypeError: If the validity is not a timedelta.
+            ValueError: If the validity is zero, negative, or longer than
+                ``MAX_SESSION_VALIDITY``.
 
         """
         _check_validity(validity)
@@ -253,13 +285,16 @@ class AsyncSessionManager:
 
         Args:
             store: The async session store that keeps session records.
-            validity: How long a session stays valid after it is created.
+            validity: How long a session stays valid after it is created. It must be
+                positive and at most ``MAX_SESSION_VALIDITY``, 3650 days.
             clock: A function that returns the current time as a timezone-aware
                 datetime. Defaults to the system clock, in UTC. Pass a custom clock in
                 tests to control time.
 
         Raises:
-            ValueError: If the validity is zero or negative.
+            TypeError: If the validity is not a timedelta.
+            ValueError: If the validity is zero, negative, or longer than
+                ``MAX_SESSION_VALIDITY``.
 
         """
         _check_validity(validity)
