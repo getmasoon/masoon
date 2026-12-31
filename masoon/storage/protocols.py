@@ -59,12 +59,16 @@ class SessionRecord(Protocol):
 
     @property
     def created_at(self) -> datetime:
-        """Return when the session was created, in UTC."""
+        """Return when the session was created, as a timezone-aware datetime."""
         ...
 
     @property
     def expires_at(self) -> datetime:
-        """Return when the session expires, in UTC."""
+        """Return when the session expires, as a timezone-aware datetime.
+
+        Store it with its timezone: the session manager raises TypeError for a naive
+        datetime, because it cannot be compared with the current time.
+        """
         ...
 
 
@@ -99,7 +103,7 @@ class SessionStore(Protocol):
 
         A session has expired when its ``expires_at`` is at or before ``now``, the same
         rule the session manager uses when it validates a token. ``now`` is a
-        timezone-aware datetime in UTC.
+        timezone-aware datetime.
         """
         ...
 
@@ -113,7 +117,9 @@ class RoleAssignmentStore(Protocol):
     def get_roles(self, user_id: str) -> frozenset[str]:
         """Return the names of the roles assigned to the user.
 
-        Return an empty set if the user has no roles.
+        Return a collection of role names, such as a set, even when the user has only
+        one role: never a single role name as a string. Return an empty set if the user
+        has no roles.
         """
         ...
 
@@ -157,7 +163,7 @@ class AsyncSessionStore(Protocol):
 
         A session has expired when its ``expires_at`` is at or before ``now``, the same
         rule the session manager uses when it validates a token. ``now`` is a
-        timezone-aware datetime in UTC.
+        timezone-aware datetime.
         """
         ...
 
@@ -171,6 +177,8 @@ class AsyncRoleAssignmentStore(Protocol):
     async def get_roles(self, user_id: str) -> frozenset[str]:
         """Return the names of the roles assigned to the user.
 
-        Return an empty set if the user has no roles.
+        Return a collection of role names, such as a set, even when the user has only
+        one role: never a single role name as a string. Return an empty set if the user
+        has no roles.
         """
         ...

@@ -38,6 +38,31 @@ is below 1.0.0, minor releases may include breaking changes.
   `expires_at` is at or before `now` and returns how many it deleted. See "Sessions in
   your own database" in the README. The in-memory stores and the SQLite examples already
   have them.
+- `Authorizer` and `AsyncAuthorizer` raise `TypeError` when `get_roles` of the role
+  assignment store returns a single string, bytes, something that is not a collection,
+  or a role name that is not a string. This also applies to `has_permission`, `require`,
+  and the policies that use them. Before, a single string was read one character at a
+  time, so `"editor"` was checked as the roles `e`, `d`, `i`, `t`, `o`, and `r` and could
+  grant the permissions of an unrelated role.
+
+  **Upgrading:** make `get_roles` return a collection of role names, such as a set, even
+  when the user has only one role.
+- `SessionManager` and `AsyncSessionManager` raise `TypeError` when the clock returns a
+  datetime without a timezone (a naive datetime) or a value that is not a datetime, and
+  when the session store returns such an `expires_at`. The message says whether the
+  clock or the store is wrong. Before, a naive `expires_at` failed with Python's own
+  comparison error on every request, and a naive clock silently stored naive times.
+
+  **Upgrading:** return timezone-aware datetimes from custom clocks, for example
+  `datetime.now(UTC)`, and make your session store save and return `expires_at` with its
+  timezone. Any timezone works, not only UTC.
+- `SessionManager` and `AsyncSessionManager` accept a `validity` of at most 3650 days,
+  about 10 years, available as `masoon.authn.sessions.MAX_SESSION_VALIDITY`. A longer
+  validity raises `ValueError` when the manager is created.
+
+  **Upgrading:** use a validity of at most 3650 days. For users who should stay logged
+  in for a long time, create a new session when they come back instead of making one
+  session last for years.
 
 ### Added
 
@@ -56,6 +81,34 @@ is below 1.0.0, minor releases may include breaking changes.
 - Runnable examples in `examples/` for login, sessions, roles, policies, SQLite and
   aiosqlite stores, and complete FastAPI, Flask, and Django apps. Every example runs in
   the test suite.
+
+### Fixed
+
+- `SessionManager.validate` and `AsyncSessionManager.validate` raise
+  `InvalidSessionError` for a token that cannot be encoded as UTF-8, such as one with a
+  lone surrogate sent in a JSON body, instead of crashing with `UnicodeEncodeError`.
+  `revoke` ignores such a token, and `revoke_all` raises `ValueError` for such a user ID.
+- The authenticators and session managers raise `TypeError` for a username, password, or
+  token that is not a string, with a message that names the parameter, instead of
+  `AttributeError`.
+- `Authenticator` and `AsyncAuthenticator` treat a stored password hash that is corrupted
+  or cannot be used as a failed login: they raise `InvalidCredentialsError`, the same
+  error as for a wrong password, instead of letting the hasher's error become a 500. A
+  dummy hash is still verified, so the login takes as long as any other, and a warning
+  with the user ID, but never the hash, is logged to the `masoon` logger. See "Logging"
+  in the README.
+- `Argon2PasswordHasher.verify_password` raises Masoon's `InvalidHashError` for a hash
+  that is not an Argon2 hash, cannot be decoded, or has parameters Argon2 cannot use,
+  instead of argon2's own `InvalidHashError` or `VerificationError`.
+- `SessionManager` and `AsyncSessionManager` raise `ValueError` when they are created
+  with a validity too long to add to the current time, such as `timedelta.max`, instead
+  of creating the manager and then raising `OverflowError` at the first login. A
+  `validity` that is not a `timedelta`, such as `3600` meant as seconds, raises
+  `TypeError` that names its type and shows an example, instead of Python's own
+  comparison error.
+- `Role` raises `TypeError` for a name that is not a string and `ValueError` for a name
+  that is empty or only whitespace. Before, such a role was accepted, but it could never
+  match a role name from a role assignment store.
 
 ## [0.10.0] - 2026-12-14
 

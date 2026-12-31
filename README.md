@@ -199,7 +199,10 @@ How sessions work:
 - **The token is returned only once**, by `create`. Masoon stores a SHA-256 hash of it,
   never the token itself, so a leaked session database cannot be used to log in.
 - **Sessions expire** after the `validity` you choose. Validating an expired token raises
-  `InvalidSessionError` and removes the session from the store.
+  `InvalidSessionError` and removes the session from the store. The validity must be a
+  positive `timedelta` of at most 3650 days, about 10 years (`MAX_SESSION_VALIDITY` in
+  `masoon.authn.sessions`); anything else raises `TypeError` or `ValueError` when the
+  manager is created, so a mistake shows up when your application starts.
 - **One error for every failure.** Unknown, expired, and revoked tokens all raise the same
   `InvalidSessionError`, so the error never reveals why a token was rejected.
 - **Revoking is safe to repeat.** Revoking a token that does not exist does nothing.
@@ -283,6 +286,8 @@ How authorization works:
   of both.
 - **Roles cannot change after they are created.** Their permissions are always stored as
   a `frozenset`, and two roles with the same name raise `ValueError`.
+- **Role names are matched exactly.** A role name must be a non-empty string, and it is
+  stored as you wrote it, without changing case or removing spaces.
 
 `InMemoryRoleAssignmentStore` is meant for tests and examples. In a real application,
 store role assignments in your own database as shown below.
@@ -1123,8 +1128,9 @@ class DatabaseAsyncUserStore:
 ```
 
 `AsyncSessionStore` needs `async def` versions of `add`, `get_by_token_hash`, `delete`,
-`delete_for_user`, and `delete_expired`, and `AsyncRoleAssignmentStore` needs an `async def get_roles`. The rules are the
-same as for the synchronous stores described below.
+`delete_for_user`, and `delete_expired`, and `AsyncRoleAssignmentStore` needs an
+`async def get_roles`. The rules are the same as for the synchronous stores described
+below.
 
 ## Using your own database
 
@@ -1181,8 +1187,12 @@ needs five methods. Masoon passes them token hashes, never tokens:
 | `delete_expired(now)` | Delete sessions with `expires_at` at or before `now`, and return how many. Used by `purge_expired`. |
 
 A session record has five readable attributes: `token_hash`, `user_id`, and `username`
-are strings, and `created_at` and `expires_at` are timezone-aware `datetime` values in UTC.
+are strings, and `created_at` and `expires_at` are timezone-aware `datetime` values.
 Masoon passes a `StoredSession` to `add`, which you can store as it is.
+
+Return `expires_at` with its timezone. Any timezone works, but many databases drop it
+when they store a datetime, and Masoon raises `TypeError` for a datetime without one (a
+naive datetime) instead of guessing which timezone it was in.
 
 ```python
 from datetime import UTC, datetime
@@ -1248,8 +1258,12 @@ timestamp type, use it instead. Index the `user_id` and `expires_at` columns, so
 
 `Authorizer` accepts any object that matches the `RoleAssignmentStore` protocol. Your
 store needs one method, `get_roles(user_id)`, which returns the names of the user's roles
-as a `frozenset` of strings, or an empty `frozenset` if the user has none. Roles
-themselves stay in your code; the database only records role names.
+as a collection of strings, such as a `frozenset`, or an empty collection if the user has
+none. Roles themselves stay in your code; the database only records role names.
+
+Return a collection even when the user has one role. A single string such as `"editor"`
+raises `TypeError`, because it would otherwise be read one character at a time, as the
+roles `e`, `d`, `i`, and so on.
 
 ```python
 class DatabaseRoleAssignmentStore:
@@ -1273,11 +1287,40 @@ All exceptions raised by Masoon inherit from `MasoonError`.
 | `InvalidCredentialsError` | The username does not exist or the password is wrong. |
 | `InvalidSessionError` | A session token is unknown, expired, or revoked. |
 | `PermissionDeniedError` | An identity does not have a required permission, or a policy denies access. For permissions, the error names the permission. |
-| `InvalidHashError` | A stored password hash is malformed or uses parameters outside the allowed limits. It points to corrupted or tampered data, not to a wrong password. |
+| `InvalidHashError` | A password hasher is given a stored hash that is malformed or uses parameters outside the allowed limits. It points to corrupted or tampered data, not to a wrong password. `Authenticator` and `AsyncAuthenticator` catch it and raise `InvalidCredentialsError` instead, as described in "Logging" below. |
 | `UserAlreadyExistsError` | A user is added to `InMemoryUserStore` with a username that is already taken. |
 | `AuthenticationError` | Base class for all authentication errors. |
 | `AuthorizationError` | Base class for all authorization errors. |
 | `MasoonError` | Base class for every Masoon error. |
+
+Mistakes in your own code or stores raise Python's `TypeError` or `ValueError`, not a
+`MasoonError`: for example a username that is not a string, a session validity that is
+not a `timedelta`, a role store that returns a single string, or a naive `expires_at`.
+They are bugs to fix, so they are kept apart from the errors you catch to reject a login
+or a request.
+
+## Logging
+
+Masoon logs through Python's `logging` module. Every logger it uses is a child of the
+`masoon` logger, such as `masoon.authn.authenticator`, so you can configure them all at
+once. Masoon does not configure logging itself, so its messages go wherever your
+application sends them.
+
+Today it logs one warning: when a user's stored password hash is corrupted or cannot be
+used. The login is rejected with `InvalidCredentialsError`, the same error and about the
+same delay as a wrong password, so an attacker cannot tell such accounts apart. The
+warning tells you which user to fix, for example by resetting their password. It names
+the user ID only, never the password, the username, or the hash.
+
+To send Masoon's messages to their own handler, for example a file:
+
+```python
+import logging
+
+masoon_logger = logging.getLogger("masoon")
+masoon_logger.addHandler(logging.FileHandler("masoon.log"))
+masoon_logger.setLevel(logging.WARNING)
+```
 
 ## License
 
