@@ -18,6 +18,8 @@ Framework-agnostic authentication and authorization for Python.
   decisions that depend on the resource being accessed.
 - **Password hashing built in**: scrypt from Python's standard library, with secure
   defaults and no extra packages. Argon2 is available as an optional extra.
+- **Password upgrades**: switch hashers or raise their cost without resetting anyone's
+  password. Old hashes keep working and are replaced at each user's next login.
 - **FastAPI integration**: protect routes with a login or a permission check in one line
   (optional extra).
 - **Flask integration**: protect views with `login_required` and `require_permission`
@@ -131,8 +133,11 @@ Masoon includes two password hashers. Both work with every part of Masoon, inclu
 |---|---|---|
 | `ScryptPasswordHasher` | Built in | scrypt from Python's standard library. No extra packages. |
 | `Argon2PasswordHasher` | `pip install 'masoon[argon2]'` | Argon2id, OWASP's first recommendation. Use it if you can install the extra. |
+| `MultiHasher` | Built in | Combines hashers: new hashes use the first one, and hashes from the others still verify. See [Upgrading password hashes](#upgrading-password-hashes). |
 
-To switch, change one line. Nothing else in your code changes:
+To switch in a new application, change one line. Nothing else in your code changes. If
+your users already have hashes from another hasher, see
+[Upgrading password hashes](#upgrading-password-hashes) instead.
 
 ```python
 from masoon import Argon2PasswordHasher
@@ -150,13 +155,19 @@ How `ScryptPasswordHasher` works:
   different hashes.
 - **The parameters are stored with each hash**, in the format
   `$scrypt$ln=16,r=8,p=2$<salt>$<hash>`. If you raise the cost later, hashes created with
-  the old settings still verify.
+  the old settings still verify, and `on_rehash` can replace them; see
+  [Upgrading password hashes](#upgrading-password-hashes).
 - **Damaged hashes are rejected.** A stored hash that is malformed, or whose parameters
   would need more than 1 GiB of memory, raises `InvalidHashError` instead of returning
   `False`, so corrupted or tampered data is noticed instead of looking like a wrong
   password.
 - **Lower the cost only in tests.** `ScryptPasswordHasher(ln=4)` is much faster, but far
   too weak for real passwords.
+
+Both hashers normalize passwords to Unicode NFC before hashing them. Some characters,
+such as "é", can be typed either as one character or as "e" followed by an accent, and
+devices differ in which one they send; after normalizing, both log in. Hashes created
+before Masoon 0.11.0 still verify.
 
 Masoon never stores or logs passwords, and you should not either: store only the string
 that `hash_password` returns.
@@ -167,6 +178,93 @@ To use another algorithm, write a class with `hash_password`, `verify_password`,
 login, because it was created with older settings or is not a hash of this algorithm; it
 must not raise for a bad hash. Use an established library for the algorithm itself; never
 write your own.
+
+### Upgrading password hashes
+
+A stored hash can only be replaced when the user logs in, because that is the only time
+Masoon sees the password. Two pieces make this work without resetting anyone's password:
+
+- **`MultiHasher(primary, *legacy)`** creates every new hash with `primary` and still
+  verifies hashes created by the `legacy` hashers.
+- **`on_rehash`**, an option of `Authenticator` and `AsyncAuthenticator`, is called after
+  a successful login whose stored hash needs replacing. It receives the user's identity
+  and a new hash, and saves the hash.
+
+For example, to move from scrypt to Argon2:
+
+```python
+from masoon import (
+    Argon2PasswordHasher,
+    Authenticator,
+    Identity,
+    MultiHasher,
+    ScryptPasswordHasher,
+)
+
+
+def save_password_hash(identity: Identity, new_hash: str) -> None:
+    connection.execute(
+        "UPDATE users SET hashed_password = ? WHERE id = ?",
+        (new_hash, identity.id),
+    )
+    connection.commit()
+
+
+authenticator = Authenticator(
+    store=DatabaseUserStore(connection),
+    hasher=MultiHasher(Argon2PasswordHasher(), ScryptPasswordHasher()),
+    on_rehash=save_password_hash,
+)
+```
+
+`DatabaseUserStore` is the store from [Using your own database](#using-your-own-database).
+With `AsyncAuthenticator`, `on_rehash` can also be an `async` function.
+
+To raise the cost of the same hasher, you do not need `MultiHasher`: pass the hasher with
+its new settings, such as `ScryptPasswordHasher(ln=17)`, together with `on_rehash`.
+scrypt and Argon2 store their settings in every hash, so old hashes still verify, and
+they are replaced at the next login.
+
+What to expect:
+
+- **Old hashes keep working** until each user logs in once. A user who never logs in
+  again keeps the old hash. To replace those hashes too, ask these users to reset their
+  password, for example after a deadline.
+- **A failed save does not break the login.** If `on_rehash` raises, the user is still
+  logged in, the old hash still works, and the next login tries again. A warning is
+  logged; see [Logging](#logging).
+- **`on_rehash` can run twice** for the same user if they log in twice at the same moment.
+  Saving the same kind of hash twice is harmless.
+- **Logins take about the same time again.** An old hash with cheaper settings makes a
+  wrong password faster to reject than an unknown username, which could tell an attacker
+  that the username exists. Once the hash is replaced, both take the same time.
+
+[`examples/basics/upgrading_hashes.py`](examples/basics/upgrading_hashes.py) runs the
+whole move from scrypt to Argon2.
+
+### Many logins at the same time
+
+Each password hash needs a lot of memory on purpose: about 64 MiB with the default scrypt
+settings. So that a burst of logins cannot exhaust your server's memory, each
+authenticator runs at most as many hashes at the same time as the server has CPU cores.
+Further logins wait for their turn; they are not rejected. Running more hashes at once
+than there are cores would not be faster anyway.
+
+To change the limit, pass `max_concurrent_hashes`:
+
+```python
+authenticator = Authenticator(store=store, hasher=hasher, max_concurrent_hashes=4)
+```
+
+The limit applies to one authenticator, so create one for your application and share it,
+instead of one for each request.
+
+### Usernames
+
+Usernames are compared exactly as they are stored: `Alice` and `alice` are different
+users, and so are usernames that differ only in spaces. To make logins case-insensitive,
+store usernames in lowercase and lowercase the submitted username before calling
+`authenticate`. Passwords are normalized as described above, but never lowercased.
 
 ## Sessions
 
@@ -1309,11 +1407,18 @@ Masoon logs through Python's `logging` module. Every logger it uses is a child o
 once. Masoon does not configure logging itself, so its messages go wherever your
 application sends them.
 
-Today it logs one warning: when a user's stored password hash is corrupted or cannot be
-used. The login is rejected with `InvalidCredentialsError`, the same error and about the
-same delay as a wrong password, so an attacker cannot tell such accounts apart. The
-warning tells you which user to fix, for example by resetting their password. It names
-the user ID only, never the password, the username, or the hash.
+It logs two warnings:
+
+- **When a user's stored password hash is corrupted or cannot be used.** The login is
+  rejected with `InvalidCredentialsError`, the same error and about the same delay as a
+  wrong password, so an attacker cannot tell such accounts apart. The warning tells you
+  which user to fix, for example by resetting their password.
+- **When a new password hash could not be saved** by `on_rehash`, or could not be
+  created. The login still succeeds and the old hash keeps working. The warning names
+  the type of the error, such as `ConnectionError`, but not its message, because a
+  database error can contain the values it tried to save.
+
+Both name the user ID only, never the password, the username, or a hash.
 
 To send Masoon's messages to their own handler, for example a file:
 

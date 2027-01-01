@@ -16,7 +16,7 @@ SCRIPTS = sorted(
 # Matches the comment after a print call, for example:  print(x)  # expected output
 EXPECTED_OUTPUT = re.compile(r"^\s*print\(.*\)\s*#\s*(.+)$")
 
-NEEDS_ARGON2 = {"argon2_hasher.py"}
+NEEDS_ARGON2 = {"argon2_hasher.py", "upgrading_hashes.py"}
 NEEDS_AIOSQLITE = {"aiosqlite_stores.py"}
 
 
