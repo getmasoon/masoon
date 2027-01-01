@@ -3,7 +3,9 @@
 import asyncio
 import inspect
 import logging
+import os
 import secrets
+import threading
 from collections.abc import Awaitable, Callable
 from typing import Final
 
@@ -56,6 +58,31 @@ def _log_rehash_failed(user_id: str, error: Exception) -> None:
     )
 
 
+def _hash_limit(max_concurrent_hashes: object) -> int:
+    """Return the number of hashes an authenticator may run at the same time.
+
+    ``None`` means the number of CPU cores: hashing is CPU work, so running more hashes
+    at once than there are cores is not faster, it only needs more memory.
+
+    Raises:
+        TypeError: If the limit is not an int or ``None``.
+        ValueError: If the limit is less than 1.
+
+    """
+    if max_concurrent_hashes is None:
+        return os.cpu_count() or 1
+    if isinstance(max_concurrent_hashes, bool) or not isinstance(max_concurrent_hashes, int):
+        msg = (
+            "max_concurrent_hashes must be an int or None, "
+            f"not {type(max_concurrent_hashes).__name__}."
+        )
+        raise TypeError(msg)
+    if max_concurrent_hashes < 1:
+        msg = "max_concurrent_hashes must be at least 1."
+        raise ValueError(msg)
+    return max_concurrent_hashes
+
+
 def _check_on_rehash(on_rehash: object) -> None:
     """Raise TypeError unless ``on_rehash`` is ``None`` or callable."""
     if on_rehash is not None and not callable(on_rehash):
@@ -72,6 +99,7 @@ class Authenticator:
         hasher: PasswordHasher,
         *,
         on_rehash: RehashCallback | None = None,
+        max_concurrent_hashes: int | None = None,
     ) -> None:
         """Initialize the authenticator with a user store and a password hasher.
 
@@ -88,16 +116,41 @@ class Authenticator:
                 the store. If it raises, the login still succeeds and a warning is
                 logged to the ``masoon`` logger. It can be called twice for the same
                 user when two logins happen at the same time.
+            max_concurrent_hashes: How many passwords this authenticator verifies or
+                hashes at the same time. Each hash needs a lot of memory on purpose, so
+                further logins wait for a free slot instead of running at once; they are
+                not rejected. Defaults to the number of CPU cores. The limit applies to
+                this authenticator, so create one and share it.
 
         Raises:
-            TypeError: If ``on_rehash`` is not callable.
+            TypeError: If ``on_rehash`` is not callable, or ``max_concurrent_hashes`` is
+                not an int.
+            ValueError: If ``max_concurrent_hashes`` is less than 1.
 
         """
         _check_on_rehash(on_rehash)
+        limit = _hash_limit(max_concurrent_hashes)
         self._store = store
         self._hasher = hasher
         self._on_rehash = on_rehash
+        self._max_concurrent_hashes = limit
+        self._hash_slots = threading.BoundedSemaphore(limit)
         self._dummy_hash = _create_dummy_hash(hasher)
+
+    @property
+    def max_concurrent_hashes(self) -> int:
+        """Return how many passwords this authenticator hashes at the same time."""
+        return self._max_concurrent_hashes
+
+    def _verify(self, password: str, hashed_password: str) -> bool:
+        """Verify a password, waiting for a free hashing slot first."""
+        with self._hash_slots:
+            return self._hasher.verify_password(password=password, hashed_password=hashed_password)
+
+    def _hash(self, password: str) -> str:
+        """Hash a password, waiting for a free hashing slot first."""
+        with self._hash_slots:
+            return self._hasher.hash_password(password=password)
 
     def authenticate(self, username: str, password: str) -> Identity:
         """Return the identity of the user if the credentials are valid.
@@ -117,26 +170,20 @@ class Authenticator:
         require_string(password, "password")
 
         if not is_valid_text(username, password):
-            self._hasher.verify_password(
-                password=_PLACEHOLDER_PASSWORD,
-                hashed_password=self._dummy_hash,
-            )
+            self._verify(password=_PLACEHOLDER_PASSWORD, hashed_password=self._dummy_hash)
             raise InvalidCredentialsError
 
         user = self._store.get_by_username(username)
 
         if user is None:
-            self._hasher.verify_password(password=password, hashed_password=self._dummy_hash)
+            self._verify(password=password, hashed_password=self._dummy_hash)
             raise InvalidCredentialsError
 
         try:
-            is_valid = self._hasher.verify_password(
-                password=password,
-                hashed_password=user.hashed_password,
-            )
+            is_valid = self._verify(password=password, hashed_password=user.hashed_password)
         except InvalidHashError:
             # Verify the dummy hash too, so this login takes as long as any other.
-            self._hasher.verify_password(password=password, hashed_password=self._dummy_hash)
+            self._verify(password=password, hashed_password=self._dummy_hash)
             _log_invalid_hash(user.id)
             raise InvalidCredentialsError from None
 
@@ -162,7 +209,7 @@ class Authenticator:
         try:
             if not self._hasher.needs_rehash(hashed_password=hashed_password):
                 return
-            new_hash = self._hasher.hash_password(password=password)
+            new_hash = self._hash(password)
             on_rehash(identity, new_hash)
         except Exception as error:  # noqa: BLE001 - the login must succeed regardless.
             _log_rehash_failed(identity.id, error)
@@ -181,6 +228,7 @@ class AsyncAuthenticator:
         hasher: PasswordHasher,
         *,
         on_rehash: AsyncRehashCallback | None = None,
+        max_concurrent_hashes: int | None = None,
     ) -> None:
         """Initialize the authenticator with an async user store and a password hasher.
 
@@ -198,28 +246,48 @@ class AsyncAuthenticator:
                 the login still succeeds and a warning is logged to the ``masoon``
                 logger. It can be called twice for the same user when two logins
                 happen at the same time.
+            max_concurrent_hashes: How many passwords this authenticator verifies or
+                hashes at the same time. Each hash needs a lot of memory on purpose, so
+                further logins wait for a free slot instead of running at once; they are
+                not rejected. Defaults to the number of CPU cores. The limit applies to
+                this authenticator, so create one and share it.
 
         Raises:
-            TypeError: If ``on_rehash`` is not callable.
+            TypeError: If ``on_rehash`` is not callable, or ``max_concurrent_hashes`` is
+                not an int.
+            ValueError: If ``max_concurrent_hashes`` is less than 1.
 
         """
         _check_on_rehash(on_rehash)
+        limit = _hash_limit(max_concurrent_hashes)
         self._store = store
         self._hasher = hasher
         self._on_rehash = on_rehash
+        self._max_concurrent_hashes = limit
+        self._hash_slots = asyncio.Semaphore(limit)
         self._dummy_hash = _create_dummy_hash(hasher)
 
+    @property
+    def max_concurrent_hashes(self) -> int:
+        """Return how many passwords this authenticator hashes at the same time."""
+        return self._max_concurrent_hashes
+
     async def _verify(self, password: str, hashed_password: str) -> bool:
-        """Verify a password in a worker thread so the event loop is not blocked."""
-        return await asyncio.to_thread(
-            self._hasher.verify_password,
-            password=password,
-            hashed_password=hashed_password,
-        )
+        """Verify a password in a worker thread, waiting for a free hashing slot first.
+
+        Logins waiting for a slot wait in the event loop, not in a worker thread.
+        """
+        async with self._hash_slots:
+            return await asyncio.to_thread(
+                self._hasher.verify_password,
+                password=password,
+                hashed_password=hashed_password,
+            )
 
     async def _hash(self, password: str) -> str:
-        """Hash a password in a worker thread so the event loop is not blocked."""
-        return await asyncio.to_thread(self._hasher.hash_password, password=password)
+        """Hash a password in a worker thread, waiting for a free hashing slot first."""
+        async with self._hash_slots:
+            return await asyncio.to_thread(self._hasher.hash_password, password=password)
 
     async def authenticate(self, username: str, password: str) -> Identity:
         """Return the identity of the user if the credentials are valid.
