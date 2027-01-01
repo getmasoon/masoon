@@ -42,6 +42,9 @@ class CountingHasher:
         self.verify_calls += 1
         return self._hasher.verify_password(password=password, hashed_password=hashed_password)
 
+    def needs_rehash(self, hashed_password: str) -> bool:
+        return self._hasher.needs_rehash(hashed_password=hashed_password)
+
 
 @pytest.fixture(params=list(HASHERS))
 def hasher(request: pytest.FixtureRequest) -> CountingHasher:

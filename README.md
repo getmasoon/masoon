@@ -161,9 +161,12 @@ How `ScryptPasswordHasher` works:
 Masoon never stores or logs passwords, and you should not either: store only the string
 that `hash_password` returns.
 
-To use another algorithm, write a class with `hash_password` and `verify_password`
-methods that match the `PasswordHasher` protocol, and pass it to `Authenticator`. Use an
-established library for the algorithm itself; never write your own.
+To use another algorithm, write a class with `hash_password`, `verify_password`, and
+`needs_rehash` methods that match the `PasswordHasher` protocol, and pass it to
+`Authenticator`. `needs_rehash` tells whether a stored hash should be replaced at the next
+login, because it was created with older settings or is not a hash of this algorithm; it
+must not raise for a bad hash. Use an established library for the algorithm itself; never
+write your own.
 
 ## Sessions
 

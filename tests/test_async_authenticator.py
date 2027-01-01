@@ -27,6 +27,9 @@ class RecordingHasher:
         self.ran_in_event_loop_thread.append(_event_loop_is_running())
         return self._hasher.verify_password(password=password, hashed_password=hashed_password)
 
+    def needs_rehash(self, hashed_password: str) -> bool:
+        return self._hasher.needs_rehash(hashed_password=hashed_password)
+
 
 def _event_loop_is_running() -> bool:
     try:

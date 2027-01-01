@@ -105,6 +105,9 @@ class CountingHasher:
         self.verify_calls += 1
         return self._hasher.verify_password(password=password, hashed_password=hashed_password)
 
+    def needs_rehash(self, hashed_password: str) -> bool:
+        return self._hasher.needs_rehash(hashed_password=hashed_password)
+
 
 async def _authenticator(mode: str, hasher: CountingHasher) -> Authenticator | AsyncAuthenticator:
     user = StoredUser(id="1", username="apple", hashed_password=hasher.hash_password(PASSWORD))

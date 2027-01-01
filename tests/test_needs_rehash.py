@@ -5,14 +5,11 @@ from argon2 import PasswordHasher as Argon2Hasher
 
 from masoon import ScryptPasswordHasher
 from masoon.authn.argon2_hasher import Argon2PasswordHasher
+from masoon.authn.passwords import PasswordHasher
 
 PASSWORD = "secure-password"
 
-# The PasswordHasher protocol gains needs_rehash in a later commit, so the tests name the
-# two hashers directly.
-type Hasher = ScryptPasswordHasher | Argon2PasswordHasher
-
-HASHERS: dict[str, Callable[[], Hasher]] = {
+HASHERS: dict[str, Callable[[], PasswordHasher]] = {
     "scrypt": lambda: ScryptPasswordHasher(ln=4),
     "argon2": Argon2PasswordHasher,
 }
@@ -27,18 +24,18 @@ def hasher_name(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.fixture
-def hasher(hasher_name: str) -> Hasher:
+def hasher(hasher_name: str) -> PasswordHasher:
     return HASHERS[hasher_name]()
 
 
 # Both hashers
 
 
-def test_fresh_hash_does_not_need_rehash(hasher: Hasher) -> None:
+def test_fresh_hash_does_not_need_rehash(hasher: PasswordHasher) -> None:
     assert hasher.needs_rehash(hasher.hash_password(PASSWORD)) is False
 
 
-def test_hash_from_the_other_hasher_needs_rehash(hasher: Hasher, hasher_name: str) -> None:
+def test_hash_from_the_other_hasher_needs_rehash(hasher: PasswordHasher, hasher_name: str) -> None:
     other = HASHERS[OTHER_HASHER[hasher_name]]()
 
     assert hasher.needs_rehash(other.hash_password(PASSWORD)) is True
@@ -49,7 +46,7 @@ def test_hash_from_the_other_hasher_needs_rehash(hasher: Hasher, hasher_name: st
     ["", "not-a-hash", "$", "$scrypt$", "$argon2id$", "$argon2id$v=19$m=65536,t=3,p=4$broken"],
 )
 def test_unusable_hash_needs_rehash_without_raising(
-    hasher: Hasher,
+    hasher: PasswordHasher,
     hashed_password: str,
 ) -> None:
     assert hasher.needs_rehash(hashed_password) is True
@@ -57,7 +54,7 @@ def test_unusable_hash_needs_rehash_without_raising(
 
 @pytest.mark.parametrize("hashed_password", [None, 123, b"$scrypt$ln=4,r=8,p=1$a$b"])
 def test_hash_that_is_not_a_string_raises_type_error(
-    hasher: Hasher,
+    hasher: PasswordHasher,
     hashed_password: object,
 ) -> None:
     with pytest.raises(TypeError, match="hashed_password must be a string"):
