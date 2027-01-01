@@ -18,6 +18,7 @@ These need no extras: they use `ScryptPasswordHasher` from Python's standard lib
 | [`basics/roles.py`](basics/roles.py) | Define roles in code, assign them to users, and check permissions | `uv run python examples/basics/roles.py` |
 | [`basics/policies.py`](basics/policies.py) | Decisions that depend on the resource, such as "authors can edit their own posts" | `uv run python examples/basics/policies.py` |
 | [`basics/argon2_hasher.py`](basics/argon2_hasher.py) | Use Argon2 instead of the built-in scrypt hasher (needs the `argon2` extra) | `uv run python examples/basics/argon2_hasher.py` |
+| [`basics/upgrading_hashes.py`](basics/upgrading_hashes.py) | Move users from scrypt to Argon2 at their next login, without resetting passwords (needs the `argon2` extra) | `uv run python examples/basics/upgrading_hashes.py` |
 
 ## Storage
 

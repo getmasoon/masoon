@@ -63,6 +63,21 @@ is below 1.0.0, minor releases may include breaking changes.
   **Upgrading:** use a validity of at most 3650 days. For users who should stay logged
   in for a long time, create a new session when they come back instead of making one
   session last for years.
+- The `PasswordHasher` protocol has a new method, `needs_rehash(hashed_password)`, which
+  tells whether a stored hash should be replaced at the next login.
+
+  **Upgrading:** if you wrote your own password hasher, add `needs_rehash`. Return
+  `True` if the hash was created with other settings than the hasher's current ones or is
+  not a usable hash of this hasher, and never raise for a bad hash. It receives only the
+  stored hash, not the password. The built-in hashers already have it.
+- `Authenticator` and `AsyncAuthenticator` run at most `max_concurrent_hashes` password
+  hashes at the same time, by default as many as the server has CPU cores. Further logins
+  wait for a free slot instead of running at once; they are not rejected.
+
+  **Upgrading:** nothing to do for most applications. If logins now wait too long under
+  load, raise the limit with `max_concurrent_hashes`, and create one authenticator for
+  the application instead of one for each request, because the limit applies to each
+  authenticator.
 
 ### Added
 
@@ -81,6 +96,18 @@ is below 1.0.0, minor releases may include breaking changes.
 - Runnable examples in `examples/` for login, sessions, roles, policies, SQLite and
   aiosqlite stores, and complete FastAPI, Flask, and Django apps. Every example runs in
   the test suite.
+- `MultiHasher(primary, *legacy)` combines password hashers: new hashes use `primary`,
+  and hashes created by the `legacy` hashers still verify. It lets an application switch
+  hashers, for example from scrypt to Argon2, without resetting any password.
+- `Authenticator` and `AsyncAuthenticator` take an `on_rehash` callback. After a
+  successful login whose stored hash needs rehashing, it receives the user's identity and
+  a new hash, so the application can save it. If it raises, the login still succeeds and
+  a warning is logged. With `AsyncAuthenticator`, it can be an `async` function. See
+  "Upgrading password hashes" in the README and `examples/basics/upgrading_hashes.py`.
+- `ScryptPasswordHasher.needs_rehash` and `Argon2PasswordHasher.needs_rehash` return
+  `True` for hashes created with other settings, and for hashes they cannot use.
+- The `max_concurrent_hashes` option of `Authenticator` and `AsyncAuthenticator`, and a
+  read-only property of the same name.
 
 ### Fixed
 
@@ -109,6 +136,17 @@ is below 1.0.0, minor releases may include breaking changes.
 - `Role` raises `TypeError` for a name that is not a string and `ValueError` for a name
   that is empty or only whitespace. Before, such a role was accepted, but it could never
   match a role name from a role assignment store.
+- Both password hashers normalize passwords to Unicode NFC. Before, a password with a
+  character such as "é" could be rejected when it was typed on a device that sends the
+  character as "e" followed by an accent. Hashes created before this change still verify.
+- Many logins at the same time could exhaust the server's memory, because every password
+  hash needs a lot of memory and nothing limited how many ran at once. With the default
+  scrypt settings on 2 CPU cores, 8 logins at once now need about 150 MiB instead of
+  530 MiB, and finish in the same time.
+- A user whose stored hash had cheaper settings than the current ones was rejected faster
+  for a wrong password than an unknown username was, which could reveal that the
+  username exists. With `on_rehash`, such hashes are replaced at the next login, after
+  which both take the same time.
 
 ## [0.10.0] - 2026-12-14
 
