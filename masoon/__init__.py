@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING
 
 from masoon.authn.authenticator import AsyncAuthenticator, Authenticator
+from masoon.authn.multi_hasher import MultiHasher
 from masoon.authn.passwords import PasswordHasher
 from masoon.authn.scrypt_hasher import ScryptPasswordHasher
 from masoon.authn.sessions import AsyncSessionManager, SessionManager
@@ -74,6 +75,7 @@ __all__ = [
     "InvalidHashError",
     "InvalidSessionError",
     "MasoonError",
+    "MultiHasher",
     "PasswordHasher",
     "PermissionDeniedError",
     "Policy",
