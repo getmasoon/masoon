@@ -6,7 +6,7 @@ Requires the optional ``argon2`` extra: ``pip install masoon[argon2]``.
 from argon2 import PasswordHasher as Argon2Hasher
 from argon2 import exceptions as argon2_errors
 
-from masoon._text import password_forms
+from masoon._text import password_forms, require_string
 from masoon.errors import InvalidHashError
 
 
@@ -58,3 +58,21 @@ class Argon2PasswordHasher:
             raise InvalidHashError(msg) from None
 
         return True
+
+    def needs_rehash(self, hashed_password: str) -> bool:
+        """Return whether the hashed password should be replaced by a new hash.
+
+        A hash needs rehashing if it was created with other Argon2 parameters than this
+        hasher's, or if it is not a usable Argon2 hash, for example a hash from another
+        hasher or a corrupted one. It never raises for a bad hash, and it does not need
+        the password.
+
+        Raises:
+            TypeError: If the hashed password is not a string.
+
+        """
+        require_string(hashed_password, "hashed_password")
+        try:
+            return self._hasher.check_needs_rehash(hashed_password)
+        except argon2_errors.InvalidHashError:
+            return True

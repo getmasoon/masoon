@@ -21,7 +21,7 @@ import secrets
 from dataclasses import dataclass
 from typing import Final
 
-from masoon._text import password_forms
+from masoon._text import password_forms, require_string
 from masoon.errors import InvalidHashError
 
 _PREFIX: Final = "$scrypt$"
@@ -186,6 +186,25 @@ class ScryptPasswordHasher:
             hmac.compare_digest(_derive(form, salt, cost, len(expected)), expected)
             for form in password_forms(password)
         )
+
+    def needs_rehash(self, hashed_password: str) -> bool:
+        """Return whether the hashed password should be replaced by a new hash.
+
+        A hash needs rehashing if its cost parameters, salt length, or hash length differ
+        from this hasher's, or if it is not a usable scrypt hash, for example a hash from
+        another hasher or a corrupted one. It never raises for a bad hash, and it does
+        not need the password.
+
+        Raises:
+            TypeError: If the hashed password is not a string.
+
+        """
+        require_string(hashed_password, "hashed_password")
+        try:
+            cost, salt, key = _parse(hashed_password)
+        except InvalidHashError:
+            return True
+        return cost != self._cost or len(salt) != self._salt_bytes or len(key) != self._hash_bytes
 
 
 def _parse(hashed_password: str) -> tuple[_Cost, bytes, bytes]:
