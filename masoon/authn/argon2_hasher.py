@@ -6,6 +6,7 @@ Requires the optional ``argon2`` extra: ``pip install masoon[argon2]``.
 from argon2 import PasswordHasher as Argon2Hasher
 from argon2 import exceptions as argon2_errors
 
+from masoon._text import password_forms
 from masoon.errors import InvalidHashError
 
 
@@ -17,16 +18,30 @@ class Argon2PasswordHasher:
         self._hasher = Argon2Hasher()
 
     def hash_password(self, password: str) -> str:
-        """Return an Argon2 hash of the given password."""
-        return self._hasher.hash(password)
+        """Return an Argon2 hash of the given password, normalized to Unicode NFC."""
+        return self._hasher.hash(password_forms(password)[0])
 
     def verify_password(self, password: str, hashed_password: str) -> bool:
         """Return whether the password matches the hashed password.
+
+        The password is checked in Unicode NFC first. If that does not match and the
+        password was not already in NFC, it is also checked as given, so hashes created
+        before passwords were normalized still verify.
 
         Raises:
             InvalidHashError: If the hashed password is not an Argon2 hash, cannot be
                 decoded, or has parameters Argon2 cannot use. The message never
                 contains the hash.
+
+        """
+        return any(self._matches(form, hashed_password) for form in password_forms(password))
+
+    def _matches(self, password: str, hashed_password: str) -> bool:
+        """Return whether this exact password matches the hashed password.
+
+        Raises:
+            InvalidHashError: If the hashed password cannot be used, as in
+                ``verify_password``.
 
         """
         try:

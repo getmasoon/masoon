@@ -5,6 +5,8 @@ Masoon hashes them or hands them to a store, so every entry point treats bad inp
 same way.
 """
 
+import unicodedata
+
 
 def is_valid_text(*values: str) -> bool:
     """Return whether every value can be encoded as UTF-8.
@@ -36,3 +38,31 @@ def require_string(value: object, value_name: str) -> None:
     if not isinstance(value, str):
         msg = f"{value_name} must be a string, not {type(value).__name__}."
         raise TypeError(msg)
+
+
+def password_forms(password: str) -> tuple[str, ...]:
+    """Return the forms of a password to check against a stored hash, in order.
+
+    Some characters can be written in more than one way: "é" is either one character
+    (U+00E9) or "e" followed by a combining accent (U+0065 U+0301). Both look the same,
+    but keyboards and operating systems differ in which one they send, so the same
+    password typed on two devices can arrive as different strings. Passwords are
+    therefore hashed in Unicode normalization form NFC, where both ways become the
+    single character.
+
+    The NFC form comes first. If it differs from the password as given, the password as
+    given comes second, so that hashes created before passwords were normalized still
+    verify. Most passwords, including every ASCII password, are already in NFC and have
+    only one form.
+
+    Args:
+        password: The password as the user typed it.
+
+    Returns:
+        The NFC form of the password, followed by the password as given if it differs.
+
+    """
+    normalized = unicodedata.normalize("NFC", password)
+    if normalized == password:
+        return (normalized,)
+    return (normalized, password)
