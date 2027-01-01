@@ -18,7 +18,7 @@ import masoon
 
 MODULE_NAME = "examples.flask_app.app"
 
-EXAMPLE = Path(__file__).parent.parent / "examples" / "flask_app" / "app.py"
+EXAMPLE = Path(__file__).parents[2] / "examples" / "flask_app" / "app.py"
 
 PASSWORDS = {"alice": "alice_password", "eve": "eve_password", "bob": "bob_password"}
 

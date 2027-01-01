@@ -18,7 +18,7 @@ if not settings.configured:
         DEBUG=False,
         SECRET_KEY="masoon-tests-only",
         ALLOWED_HOSTS=["*"],
-        ROOT_URLCONF="tests.test_django",
+        ROOT_URLCONF="tests.contrib.test_django",
         MIDDLEWARE=[
             "django.middleware.csrf.CsrfViewMiddleware",
             "masoon.contrib.django.MasoonMiddleware",
