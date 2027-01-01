@@ -1,8 +1,10 @@
 """Authenticate users with a username and password."""
 
 import asyncio
+import inspect
 import logging
 import secrets
+from collections.abc import Awaitable, Callable
 from typing import Final
 
 from masoon._text import is_valid_text, require_string
@@ -12,6 +14,12 @@ from masoon.storage.protocols import AsyncUserStore, UserStore
 from masoon.types import Identity
 
 _logger = logging.getLogger(__name__)
+
+type RehashCallback = Callable[[Identity, str], None]
+"""Save a new password hash for a user: called with the user's identity and the hash."""
+
+type AsyncRehashCallback = Callable[[Identity, str], Awaitable[None] | None]
+"""Like ``RehashCallback``, but it may also be an ``async`` function."""
 
 _PLACEHOLDER_PASSWORD: Final = secrets.token_urlsafe(32)
 """Verified against the dummy hash when the submitted credentials cannot be used."""
@@ -34,21 +42,67 @@ def _log_invalid_hash(user_id: str) -> None:
     )
 
 
+def _log_rehash_failed(user_id: str, error: Exception) -> None:
+    """Warn that the new password hash of a user could not be created or saved.
+
+    Only the user ID and the type of the error are logged: never the error message,
+    which can contain the values a store tried to save, the hash, or the password.
+    """
+    _logger.warning(
+        "Could not save the new password hash of user %s (%s). The login succeeded, "
+        "the old hash still works, and the next login will try again.",
+        user_id,
+        type(error).__name__,
+    )
+
+
+def _check_on_rehash(on_rehash: object) -> None:
+    """Raise TypeError unless ``on_rehash`` is ``None`` or callable."""
+    if on_rehash is not None and not callable(on_rehash):
+        msg = f"on_rehash must be a function or None, not {type(on_rehash).__name__}."
+        raise TypeError(msg)
+
+
 class Authenticator:
     """Verify a username and password against a user store."""
 
-    def __init__(self, store: UserStore, hasher: PasswordHasher) -> None:
+    def __init__(
+        self,
+        store: UserStore,
+        hasher: PasswordHasher,
+        *,
+        on_rehash: RehashCallback | None = None,
+    ) -> None:
         """Initialize the authenticator with a user store and a password hasher.
 
         A dummy hash of a random value is created once, so that logins for
         unknown usernames take about as long as logins with a wrong password.
+
+        Args:
+            store: The store to look users up in.
+            hasher: The hasher that verifies passwords and creates new hashes.
+            on_rehash: Called after a successful login whose stored hash needs
+                rehashing, for example because it was created with older settings or
+                by a legacy hasher of a ``MultiHasher``. It receives the user's
+                identity and a new hash of the password, and should save the hash in
+                the store. If it raises, the login still succeeds and a warning is
+                logged to the ``masoon`` logger. It can be called twice for the same
+                user when two logins happen at the same time.
+
+        Raises:
+            TypeError: If ``on_rehash`` is not callable.
+
         """
+        _check_on_rehash(on_rehash)
         self._store = store
         self._hasher = hasher
+        self._on_rehash = on_rehash
         self._dummy_hash = _create_dummy_hash(hasher)
 
     def authenticate(self, username: str, password: str) -> Identity:
         """Return the identity of the user if the credentials are valid.
+
+        With ``on_rehash``, an outdated stored hash is replaced after a successful login.
 
         Raises:
             InvalidCredentialsError: If the username does not exist, the password is
@@ -89,7 +143,29 @@ class Authenticator:
         if not is_valid:
             raise InvalidCredentialsError
 
-        return Identity(id=user.id, username=user.username)
+        identity = Identity(id=user.id, username=user.username)
+        if self._on_rehash is not None:
+            self._rehash(self._on_rehash, identity, password, user.hashed_password)
+        return identity
+
+    def _rehash(
+        self,
+        on_rehash: RehashCallback,
+        identity: Identity,
+        password: str,
+        hashed_password: str,
+    ) -> None:
+        """Hand a new hash to ``on_rehash`` if the stored hash needs rehashing.
+
+        Errors are logged, not raised, because the password was already verified.
+        """
+        try:
+            if not self._hasher.needs_rehash(hashed_password=hashed_password):
+                return
+            new_hash = self._hasher.hash_password(password=password)
+            on_rehash(identity, new_hash)
+        except Exception as error:  # noqa: BLE001 - the login must succeed regardless.
+            _log_rehash_failed(identity.id, error)
 
 
 class AsyncAuthenticator:
@@ -99,14 +175,38 @@ class AsyncAuthenticator:
     block the event loop.
     """
 
-    def __init__(self, store: AsyncUserStore, hasher: PasswordHasher) -> None:
+    def __init__(
+        self,
+        store: AsyncUserStore,
+        hasher: PasswordHasher,
+        *,
+        on_rehash: AsyncRehashCallback | None = None,
+    ) -> None:
         """Initialize the authenticator with an async user store and a password hasher.
 
         A dummy hash of a random value is created once, so that logins for
         unknown usernames take about as long as logins with a wrong password.
+
+        Args:
+            store: The async store to look users up in.
+            hasher: The hasher that verifies passwords and creates new hashes.
+            on_rehash: Called after a successful login whose stored hash needs
+                rehashing, for example because it was created with older settings or
+                by a legacy hasher of a ``MultiHasher``. It receives the user's
+                identity and a new hash of the password, and should save the hash in
+                the store. It can be a normal or an ``async`` function. If it raises,
+                the login still succeeds and a warning is logged to the ``masoon``
+                logger. It can be called twice for the same user when two logins
+                happen at the same time.
+
+        Raises:
+            TypeError: If ``on_rehash`` is not callable.
+
         """
+        _check_on_rehash(on_rehash)
         self._store = store
         self._hasher = hasher
+        self._on_rehash = on_rehash
         self._dummy_hash = _create_dummy_hash(hasher)
 
     async def _verify(self, password: str, hashed_password: str) -> bool:
@@ -117,8 +217,14 @@ class AsyncAuthenticator:
             hashed_password=hashed_password,
         )
 
+    async def _hash(self, password: str) -> str:
+        """Hash a password in a worker thread so the event loop is not blocked."""
+        return await asyncio.to_thread(self._hasher.hash_password, password=password)
+
     async def authenticate(self, username: str, password: str) -> Identity:
         """Return the identity of the user if the credentials are valid.
+
+        With ``on_rehash``, an outdated stored hash is replaced after a successful login.
 
         Raises:
             InvalidCredentialsError: If the username does not exist, the password is
@@ -153,4 +259,28 @@ class AsyncAuthenticator:
         if not is_valid:
             raise InvalidCredentialsError
 
-        return Identity(id=user.id, username=user.username)
+        identity = Identity(id=user.id, username=user.username)
+        if self._on_rehash is not None:
+            await self._rehash(self._on_rehash, identity, password, user.hashed_password)
+        return identity
+
+    async def _rehash(
+        self,
+        on_rehash: AsyncRehashCallback,
+        identity: Identity,
+        password: str,
+        hashed_password: str,
+    ) -> None:
+        """Hand a new hash to ``on_rehash`` if the stored hash needs rehashing.
+
+        Errors are logged, not raised, because the password was already verified.
+        """
+        try:
+            if not self._hasher.needs_rehash(hashed_password=hashed_password):
+                return
+            new_hash = await self._hash(password)
+            result = on_rehash(identity, new_hash)
+            if inspect.isawaitable(result):
+                await result
+        except Exception as error:  # noqa: BLE001 - the login must succeed regardless.
+            _log_rehash_failed(identity.id, error)
