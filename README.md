@@ -192,6 +192,7 @@ Masoon sees the password. Two pieces make this work without resetting anyone's p
 
 For example, to move from scrypt to Argon2:
 
+<!-- readme-test: compile-only, needs DatabaseUserStore and connection from "Using your own database" -->
 ```python
 from masoon import (
     Argon2PasswordHasher,
@@ -275,11 +276,12 @@ cookie. On later requests, validate the token to get the user's identity back.
 ```python
 from datetime import timedelta
 
-from masoon import InMemorySessionStore, InvalidSessionError, SessionManager
+from masoon import Identity, InMemorySessionStore, InvalidSessionError, SessionManager
 
 sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(days=1))
 
-# Log in, then create a session for the identity.
+# After a successful login, create a session for the identity that authenticate returned.
+identity = Identity(id="1", username="alice")
 token = sessions.create(identity)
 
 # On each later request, validate the token sent by the client.
@@ -1105,6 +1107,27 @@ A synchronous view cannot await, so combining it with an async session manager o
 authorizer fails when your code is loaded, not during a request.
 
 ```python
+from datetime import timedelta
+
+from django.http import HttpRequest, HttpResponse, JsonResponse
+
+from masoon import (
+    AsyncAuthorizer,
+    AsyncInMemoryRoleAssignmentStore,
+    AsyncInMemorySessionStore,
+    AsyncSessionManager,
+    Role,
+)
+from masoon.contrib.django import MasoonDjango
+
+async_sessions = AsyncSessionManager(
+    store=AsyncInMemorySessionStore(),
+    validity=timedelta(days=1),
+)
+async_authorizer = AsyncAuthorizer(
+    roles=[Role(name="editor", permissions=frozenset({"posts:edit"}))],
+    assignments=AsyncInMemoryRoleAssignmentStore(),
+)
 masoon = MasoonDjango(async_sessions, async_authorizer)
 
 
@@ -1218,13 +1241,25 @@ How the async classes work:
   policy with `AsyncAuthorizer`, load them first and check them in the policy:
 
 ```python
-permissions = await authorizer.permissions_for(identity)
+from dataclasses import dataclass
 
-can_edit: Policy[Post] = any_of(
-    lambda _identity, _post: "posts:edit" in permissions,
-    is_owner(lambda post: post.author_id),
-)
-enforce(can_edit, identity, post)
+from masoon import AsyncAuthorizer, Identity, Policy, any_of, enforce, is_owner
+
+
+@dataclass(frozen=True)
+class Post:
+    id: int
+    author_id: str
+
+
+async def edit_post(authorizer: AsyncAuthorizer, identity: Identity, post: Post) -> None:
+    permissions = await authorizer.permissions_for(identity)
+
+    can_edit: Policy[Post] = any_of(
+        lambda _identity, _post: "posts:edit" in permissions,
+        is_owner(lambda post: post.author_id),
+    )
+    enforce(can_edit, identity, post)
 ```
 
 ### Async stores in your own database
@@ -1304,7 +1339,15 @@ class DatabaseUserStore:
 Pass it to the authenticator like any other store:
 
 ```python
-authenticator = Authenticator(store=DatabaseUserStore(connection), hasher=hasher)
+import sqlite3
+
+from masoon import Authenticator, ScryptPasswordHasher
+
+connection = sqlite3.connect("app.db")
+authenticator = Authenticator(
+    store=DatabaseUserStore(connection),
+    hasher=ScryptPasswordHasher(),
+)
 ```
 
 ### Sessions in your own database
