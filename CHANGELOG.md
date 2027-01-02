@@ -112,6 +112,12 @@ is below 1.0.0, minor releases may include breaking changes.
 
 ### Fixed
 
+- `MasoonDjango` decorators work with Django's `method_decorator` on the methods of
+  async class-based views when the session manager or authorizer is async. Before,
+  `method_decorator` failed with a `TypeError` saying the view is synchronous.
+- `MasoonDjango` decorators put directly on a method of a class-based view, without
+  `method_decorator`, raise a `TypeError` that says to use `method_decorator`. Before,
+  the request failed with an unclear `AttributeError`.
 - `SessionManager.validate` and `AsyncSessionManager.validate` raise
   `InvalidSessionError` for a token that cannot be encoded as UTF-8, such as one with a
   lone surrogate sent in a JSON body, instead of crashing with `UnicodeEncodeError`.

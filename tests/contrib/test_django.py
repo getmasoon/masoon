@@ -29,6 +29,8 @@ if not settings.configured:
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.test import AsyncClient, Client, override_settings
 from django.urls import URLPattern, path
+from django.utils.decorators import method_decorator
+from django.views import View
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from flask import Flask
@@ -866,3 +868,103 @@ def test_cookie_is_ignored_by_default() -> None:
     assert response.status_code == 401
     assert response.json() == {"detail": "Not authenticated"}
     assert with_bearer.json() == {"id": "1"}
+
+
+# Class-based views
+
+type _Decorator = Callable[[Callable[..., Any]], Any]
+
+
+def _class_based_views(masoon: MasoonDjango, mode: str, *, wrap: bool) -> list[URLPattern]:
+    """Return a class-based view whose methods are protected, with or without method_decorator."""
+
+    def protect(decorator: _Decorator) -> _Decorator:
+        return method_decorator(decorator) if wrap else decorator
+
+    login_required = protect(masoon.login_required)
+    can_edit = protect(masoon.require_permission("posts:edit"))
+
+    if mode == "async":
+
+        class AsyncProfileView(View):
+            @login_required
+            async def get(self, request: HttpRequest) -> HttpResponse:
+                return JsonResponse({"id": masoon.current_identity(request).id})
+
+            @can_edit
+            async def post(self, request: HttpRequest) -> HttpResponse:
+                return JsonResponse({"edited": masoon.current_identity(request).id})
+
+        return [path("profile", AsyncProfileView.as_view())]
+
+    class ProfileView(View):
+        @login_required
+        def get(self, request: HttpRequest) -> HttpResponse:
+            return JsonResponse({"id": masoon.current_identity(request).id})
+
+        @can_edit
+        def post(self, request: HttpRequest) -> HttpResponse:
+            return JsonResponse({"edited": masoon.current_identity(request).id})
+
+    return [path("profile", ProfileView.as_view())]
+
+
+@contextlib.contextmanager
+def _class_based_app(mode: str, *, wrap: bool) -> Generator[App]:
+    clock = FakeTime()
+    sessions = build_session_manager(mode, clock)
+    masoon = MasoonDjango(sessions, build_authorizer(mode))
+
+    with override_settings(ROOT_URLCONF=_urlconf(_class_based_views(masoon, mode, wrap=wrap))):
+        yield App(
+            mode=mode,
+            masoon=masoon,
+            sessions=sessions,
+            clock=clock,
+            client=Client(),
+            editor_token=create_session(sessions, Identity(id="1", username="apple")),
+            viewer_token=create_session(sessions, Identity(id="2", username="banana")),
+        )
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_method_decorator_protects_class_based_views(mode: str) -> None:
+    with _class_based_app(mode, wrap=True) as app:
+        assert_not_authenticated(app.client.get("/profile"))
+        assert body(app.client.get("/profile", headers=bearer(app.viewer_token))) == {"id": "2"}
+
+        assert_not_authenticated(app.client.post("/profile"))
+        forbidden = app.client.post("/profile", headers=bearer(app.viewer_token))
+        allowed = app.client.post("/profile", headers=bearer(app.editor_token))
+
+    assert forbidden.status_code == 403
+    assert body(forbidden) == FORBIDDEN
+    assert body(allowed) == {"edited": "1"}
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_decorator_without_method_decorator_raises_a_clear_error(mode: str, method: str) -> None:
+    with _class_based_app(mode, wrap=False) as app:
+        send = getattr(app.client, method)
+
+        with pytest.raises(TypeError, match=r"class-based view.*method_decorator"):
+            send("/profile", headers=bearer(app.editor_token))
+        # The error does not depend on the token: it is raised before authentication.
+        with pytest.raises(TypeError, match=r"class-based view.*method_decorator"):
+            send("/profile")
+
+
+def test_sync_class_based_view_with_async_managers_is_still_rejected() -> None:
+    masoon = MasoonDjango(build_session_manager("async", FakeTime()), build_authorizer("async"))
+
+    class ProfileView(View):
+        @method_decorator(masoon.login_required)
+        def get(self, request: HttpRequest) -> HttpResponse:
+            return JsonResponse({"id": masoon.current_identity(request).id})
+
+    with (
+        override_settings(ROOT_URLCONF=_urlconf([path("profile", ProfileView.as_view())])),
+        pytest.raises(TypeError, match="is synchronous"),
+    ):
+        Client().get("/profile")

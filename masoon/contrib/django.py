@@ -14,6 +14,7 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils.deprecation import MiddlewareMixin
+from django.views import View
 
 from masoon.authn.sessions import AsyncSessionManager, SessionManager
 from masoon.authz.rbac import AsyncAuthorizer, Authorizer
@@ -72,6 +73,36 @@ def _check_not_a_django_cookie(cookie_name: str) -> None:
                 "the default 'masoon_session'."
             )
             raise ValueError(msg)
+
+
+def _check_is_request(request: object, view: object) -> None:
+    """Raise a clear error if a decorator was put directly on a class-based view method.
+
+    Django calls such a method with the view instance first, so the wrapper would get
+    ``self`` where it expects the request.
+    """
+    if isinstance(request, View):
+        name = getattr(view, "__qualname__", repr(view))
+        msg = (
+            f"{name} is a method of a class-based view. Masoon's decorators expect the "
+            "request as the first argument, so wrap them with Django's method_decorator: "
+            "@method_decorator(masoon.login_required)."
+        )
+        raise TypeError(msg)
+
+
+def _is_method_decorator_dummy(view: object) -> bool:
+    """Return whether ``view`` is the placeholder function of Django's ``method_decorator``.
+
+    ``method_decorator`` applies the decorator once to a synchronous placeholder named
+    ``dummy``, only to copy its attributes, and never calls it. It must not be rejected
+    as a synchronous view, or ``method_decorator`` would not work with async session
+    managers and authorizers.
+    """
+    return (
+        getattr(view, "__module__", None) == "django.utils.decorators"
+        and getattr(view, "__qualname__", None) == "_update_method_wrapper.<locals>.dummy"
+    )
 
 
 class MasoonDjango:
@@ -172,7 +203,9 @@ class MasoonDjango:
 
         Raises:
             TypeError: If a synchronous view is used with an ``AsyncSessionManager``.
-                This happens when the view is defined, not during a request.
+                This happens when the view is defined, not during a request. Also if
+                it decorates a method of a class-based view without
+                ``method_decorator``, on the first request to the view.
 
         """
         return self._protect(view, permission=None)
@@ -192,7 +225,9 @@ class MasoonDjango:
             TypeError: If a synchronous view is used with an async session manager or
                 authorizer.
 
-            Both happen when the view is defined, not during a request.
+            Both happen when the view is defined, not during a request. The decorator
+            also raises ``TypeError`` if it decorates a method of a class-based view
+            without ``method_decorator``, on the first request to the view.
 
         """
         if self._authorizer is None:
@@ -216,6 +251,7 @@ class MasoonDjango:
 
             @wraps(view)
             async def async_wrapper(request: HttpRequest, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+                _check_is_request(request, view)
                 error = await self._check_async(request, permission)
                 if error is not None:
                     return error
@@ -223,8 +259,9 @@ class MasoonDjango:
 
             return cast("_View[P, R]", async_wrapper)
 
-        if isinstance(self._sessions, AsyncSessionManager) or (
-            permission is not None and isinstance(self._authorizer, AsyncAuthorizer)
+        if not _is_method_decorator_dummy(view) and (
+            isinstance(self._sessions, AsyncSessionManager)
+            or (permission is not None and isinstance(self._authorizer, AsyncAuthorizer))
         ):
             name = getattr(view, "__qualname__", repr(view))
             msg = (
@@ -236,6 +273,7 @@ class MasoonDjango:
 
         @wraps(view)
         def wrapper(request: HttpRequest, *args: P.args, **kwargs: P.kwargs) -> R:
+            _check_is_request(request, view)
             error = self._check_sync(request, permission)
             if error is not None:
                 return cast("R", error)
