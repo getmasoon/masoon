@@ -1,5 +1,7 @@
 import importlib
 import sys
+import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -49,3 +51,10 @@ def test_argon2_hasher_without_extra_gives_helpful_error(
 
     with pytest.raises(ImportError, match=r"masoon\[argon2\]"):
         _ = package.Argon2PasswordHasher
+
+
+def test_version_matches_pyproject() -> None:
+    pyproject = Path(__file__).parents[1] / "pyproject.toml"
+    expected = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+
+    assert masoon.__version__ == expected

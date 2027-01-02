@@ -1,5 +1,6 @@
 """Masoon: framework-agnostic authN and authZ for Python."""
 
+from importlib.metadata import version as _version
 from typing import TYPE_CHECKING
 
 from masoon.authn.authenticator import AsyncAuthenticator, Authenticator
@@ -52,6 +53,9 @@ from masoon.types import Identity, Role
 if TYPE_CHECKING:
     from masoon.authn.argon2_hasher import Argon2PasswordHasher
 
+__version__ = _version("masoon")
+"""The installed version of Masoon, for example ``"0.11.0"``."""
+
 __all__ = [
     "Argon2PasswordHasher",
     "AsyncAuthenticator",
@@ -90,6 +94,7 @@ __all__ = [
     "UserAlreadyExistsError",
     "UserRecord",
     "UserStore",
+    "__version__",
     "all_of",
     "any_of",
     "enforce",

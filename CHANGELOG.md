@@ -108,6 +108,7 @@ is below 1.0.0, minor releases may include breaking changes.
   `True` for hashes created with other settings, and for hashes they cannot use.
 - The `max_concurrent_hashes` option of `Authenticator` and `AsyncAuthenticator`, and a
   read-only property of the same name.
+- `masoon.__version__`, the installed version of Masoon as a string, such as `"0.11.0"`.
 
 ### Fixed
 
