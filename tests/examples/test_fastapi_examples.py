@@ -18,7 +18,7 @@ import masoon
 
 APPS = ["examples.fastapi_app.app", "examples.fastapi_app.async_app"]
 
-EXAMPLES = Path(__file__).parent.parent / "examples" / "fastapi_app"
+EXAMPLES = Path(__file__).parents[2] / "examples" / "fastapi_app"
 
 PASSWORDS = {"alice": "alice_password", "eve": "eve_password", "bob": "bob_password"}
 

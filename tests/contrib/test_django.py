@@ -5,7 +5,7 @@ import sys
 import threading
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 import django
@@ -18,7 +18,7 @@ if not settings.configured:
         DEBUG=False,
         SECRET_KEY="masoon-tests-only",
         ALLOWED_HOSTS=["*"],
-        ROOT_URLCONF="tests.test_django",
+        ROOT_URLCONF="tests.contrib.test_django",
         MIDDLEWARE=[
             "django.middleware.csrf.CsrfViewMiddleware",
             "masoon.contrib.django.MasoonMiddleware",
@@ -34,15 +34,10 @@ from fastapi.testclient import TestClient
 from flask import Flask
 
 from masoon import (
-    AsyncAuthorizer,
-    AsyncInMemoryRoleAssignmentStore,
-    AsyncInMemorySessionStore,
     AsyncSessionManager,
     Authorizer,
     Identity,
-    InMemoryRoleAssignmentStore,
     InMemorySessionStore,
-    Role,
     SessionManager,
     UserAlreadyExistsError,
     enforce,
@@ -50,60 +45,23 @@ from masoon import (
 from masoon.contrib.django import MasoonDjango, MasoonMiddleware
 from masoon.contrib.fastapi import MasoonFastAPI
 from masoon.contrib.flask import MasoonFlask
+from tests.contrib.helpers import (
+    COOKIE_NAME,
+    DEFAULT_COOKIE_NAME,
+    FORBIDDEN,
+    MODES,
+    NOT_AUTHENTICATED,
+    Sessions,
+    bearer,
+    build_authorizer,
+    build_session_manager,
+    create_session,
+    revoke_session,
+)
+from tests.fakes import FakeTime
 
 # Required by ROOT_URLCONF. Each test installs its own URL patterns.
 urlpatterns: list[URLPattern] = []
-
-COOKIE_NAME = "sid"
-DEFAULT_COOKIE_NAME = "masoon_session"
-NOT_AUTHENTICATED = {"detail": "Not authenticated"}
-FORBIDDEN = {"detail": "Forbidden"}
-ROLES = [Role(name="editor", permissions=frozenset({"posts:edit"}))]
-MODES = ["sync", "async"]
-
-type Sessions = SessionManager | AsyncSessionManager
-type AnyAuthorizer = Authorizer | AsyncAuthorizer
-
-
-class FakeTime:
-    def __init__(self) -> None:
-        self.now = datetime(2026, 12, 12, tzinfo=UTC)
-
-    def __call__(self) -> datetime:
-        return self.now
-
-
-def _sessions(mode: str, clock: FakeTime) -> Sessions:
-    if mode == "async":
-        return AsyncSessionManager(
-            store=AsyncInMemorySessionStore(),
-            validity=timedelta(hours=1),
-            clock=clock,
-        )
-    return SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1), clock=clock)
-
-
-def _authorizer(mode: str) -> AnyAuthorizer:
-    if mode == "async":
-        async_assignments = AsyncInMemoryRoleAssignmentStore()
-        async_to_sync(async_assignments.assign)(user_id="1", role_name="editor")
-        return AsyncAuthorizer(roles=ROLES, assignments=async_assignments)
-    assignments = InMemoryRoleAssignmentStore()
-    assignments.assign(user_id="1", role_name="editor")
-    return Authorizer(roles=ROLES, assignments=assignments)
-
-
-def _create(sessions: Sessions, identity: Identity) -> str:
-    if isinstance(sessions, AsyncSessionManager):
-        return async_to_sync(sessions.create)(identity)
-    return sessions.create(identity)
-
-
-def _revoke(sessions: Sessions, token: str) -> None:
-    if isinstance(sessions, AsyncSessionManager):
-        async_to_sync(sessions.revoke)(token)
-    else:
-        sessions.revoke(token)
 
 
 def _sync_views(masoon: MasoonDjango, sessions: Sessions) -> list[URLPattern]:  # noqa: C901
@@ -135,7 +93,7 @@ def _sync_views(masoon: MasoonDjango, sessions: Sessions) -> list[URLPattern]:  
 
     @masoon.login_required
     def logout(request: HttpRequest) -> HttpResponse:
-        _revoke(sessions, masoon.current_token(request))
+        revoke_session(sessions, masoon.current_token(request))
         response = HttpResponse(status=204)
         response.delete_cookie(masoon.cookie_name)
         return response
@@ -280,10 +238,10 @@ def _build_app(
     use_cookie: bool = True,
 ) -> Generator[App]:
     clock = FakeTime()
-    sessions = _sessions(session_mode, clock)
+    sessions = build_session_manager(session_mode, clock)
     masoon = MasoonDjango(
         sessions,
-        _authorizer(authorizer_mode),
+        build_authorizer(authorizer_mode),
         cookie_name=COOKIE_NAME,
         use_cookie=use_cookie,
     )
@@ -296,8 +254,8 @@ def _build_app(
             sessions=sessions,
             clock=clock,
             client=Client(raise_request_exception=False),
-            editor_token=_create(sessions, Identity(id="1", username="apple")),
-            viewer_token=_create(sessions, Identity(id="2", username="banana")),
+            editor_token=create_session(sessions, Identity(id="1", username="apple")),
+            viewer_token=create_session(sessions, Identity(id="2", username="banana")),
         )
 
 
@@ -306,10 +264,6 @@ def app(request: pytest.FixtureRequest) -> Iterator[App]:
     mode = request.param
     with _build_app(mode, mode, mode) as built:
         yield built
-
-
-def bearer(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
 
 
 def assert_not_authenticated(response: HttpResponse) -> None:
@@ -403,13 +357,13 @@ def test_token_is_valid_until_it_expires(app: App) -> None:
 
 
 def test_revoked_token_returns_401(app: App) -> None:
-    _revoke(app.sessions, app.editor_token)
+    revoke_session(app.sessions, app.editor_token)
 
     assert_not_authenticated(app.client.get("/me", headers=bearer(app.editor_token)))
 
 
 def test_every_authentication_failure_looks_the_same(app: App) -> None:
-    _revoke(app.sessions, app.viewer_token)
+    revoke_session(app.sessions, app.viewer_token)
     responses = [
         app.client.get("/me"),
         app.client.get("/me", headers=bearer("not-a-real-token")),
@@ -457,7 +411,7 @@ def test_url_arguments_are_passed_to_the_view(app: App) -> None:
 
 
 def test_require_permission_without_authorizer_fails_at_setup() -> None:
-    masoon = MasoonDjango(_sessions("sync", FakeTime()))
+    masoon = MasoonDjango(build_session_manager("sync", FakeTime()))
 
     with pytest.raises(ValueError, match="needs an Authorizer"):
         masoon.require_permission("posts:edit")
@@ -507,8 +461,8 @@ def test_decorators_work_without_the_middleware(
     authorizer_mode: str,
 ) -> None:
     with _build_app(view_mode, session_mode, authorizer_mode) as app:
-        revoked = _create(app.sessions, Identity(id="1", username="apple"))
-        _revoke(app.sessions, revoked)
+        revoked = create_session(app.sessions, Identity(id="1", username="apple"))
+        revoke_session(app.sessions, revoked)
 
         with override_settings(MIDDLEWARE=[]):
             client = Client(raise_request_exception=False)
@@ -679,7 +633,7 @@ def test_sync_managers_run_outside_the_event_loop_in_async_views(
 
 
 def test_sync_view_with_async_session_manager_fails_at_setup() -> None:
-    masoon = MasoonDjango(_sessions("async", FakeTime()))
+    masoon = MasoonDjango(build_session_manager("async", FakeTime()))
 
     def view(_request: HttpRequest) -> HttpResponse:
         return HttpResponse()
@@ -689,7 +643,7 @@ def test_sync_view_with_async_session_manager_fails_at_setup() -> None:
 
 
 def test_sync_view_with_async_authorizer_fails_at_setup() -> None:
-    masoon = MasoonDjango(_sessions("sync", FakeTime()), _authorizer("async"))
+    masoon = MasoonDjango(build_session_manager("sync", FakeTime()), build_authorizer("async"))
 
     def view(_request: HttpRequest) -> HttpResponse:
         return HttpResponse()
@@ -743,7 +697,7 @@ class Trio:
 @pytest.fixture
 def trio() -> Iterator[Trio]:
     sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
-    authorizer = _authorizer("sync")
+    authorizer = build_authorizer("sync")
     assert isinstance(authorizer, Authorizer)
     tokens = {
         "editor": sessions.create(Identity(id="1", username="apple")),
@@ -899,7 +853,7 @@ def test_invalid_cookie_name_is_rejected(cookie_name: object, error: type[Except
 
 def test_cookie_is_ignored_by_default() -> None:
     sessions = SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1))
-    masoon = MasoonDjango(sessions, _authorizer("sync"))
+    masoon = MasoonDjango(sessions, build_authorizer("sync"))
     token = sessions.create(Identity(id="1", username="alice"))
 
     with override_settings(ROOT_URLCONF=_urlconf(_sync_views(masoon, sessions))):

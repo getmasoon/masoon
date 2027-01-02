@@ -34,7 +34,7 @@ from django.test import Client  # noqa: E402
 
 from examples.django_app import auth, settings  # noqa: E402
 
-EXAMPLE = Path(__file__).parent.parent / "examples" / "django_app"
+EXAMPLE = Path(__file__).parents[2] / "examples" / "django_app"
 INITIAL_POSTS = dict(auth.POSTS)
 PASSWORDS = {"alice": "alice_password", "eve": "eve_password", "bob": "bob_password"}
 JSON = "application/json"

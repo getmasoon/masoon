@@ -8,7 +8,7 @@ import urllib.request
 from http import HTTPStatus
 from pathlib import Path
 
-ROOT = Path(__file__).parent.parent
+ROOT = Path(__file__).parents[2]
 SETTINGS = "examples.django_app.settings"
 
 
@@ -23,7 +23,7 @@ def test_django_example_checks_pass() -> None:
             sys.executable,
             "-m",
             "pytest",
-            "tests/django_example_checks.py",
+            "tests/examples/django_example_checks.py",
             "-q",
             "-p",
             "no:cacheprovider",
