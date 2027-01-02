@@ -103,9 +103,33 @@ clearer.
 ## Tests
 
 - Every change needs tests. Bug fixes need a test that fails without the fix.
-- Test files live in `tests/` and are named `test_<module>.py`. Test functions start with
-  `test_`.
-- Use the in-memory store and the Argon2 hasher in tests rather than real databases.
+- Tests mirror the package. The tests for a module go in the folder of the same name, in
+  a file named `test_<module>.py`, and test functions start with `test_`:
+
+  | Folder | Tests for |
+  |---|---|
+  | `tests/authn/` | `masoon/authn/`: password hashers, authenticators, and sessions |
+  | `tests/authz/` | `masoon/authz/`: roles, the authorizers, and policies |
+  | `tests/storage/` | `masoon/storage/`: the in-memory stores |
+  | `tests/contrib/` | `masoon/contrib/`: the FastAPI, Flask, and Django integrations |
+  | `tests/examples/` | The apps and scripts in `examples/` |
+  | `tests/` | Top-level modules, such as `masoon/errors.py` and `masoon/types.py` |
+
+  A new folder needs an empty `__init__.py`, so that test files with the same name in
+  different folders do not clash.
+- Use the shared helpers instead of writing your own: `FakeTime` in `tests/fakes.py` is a
+  clock a test can move forward, and `tests/contrib/helpers.py` has the users, roles,
+  cookie names, and sync and async helpers that the integration tests share.
+- Use the in-memory stores rather than real databases, and a cheap hasher such as
+  `ScryptPasswordHasher(ln=4)` so the tests stay fast. Test with the Argon2 hasher only
+  where the behavior depends on it.
+- Run one folder or one file while you work, and the whole suite before you push:
+
+  ```bash
+  uv run pytest tests/contrib
+  uv run pytest tests/authn/test_sessions.py
+  uv run pytest
+  ```
 
 ## Security-sensitive changes
 
