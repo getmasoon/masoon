@@ -21,7 +21,6 @@ from masoon import (
     Identity,
     InMemoryRoleAssignmentStore,
     InMemorySessionStore,
-    Role,
     SessionManager,
     UserAlreadyExistsError,
     enforce,
@@ -29,13 +28,15 @@ from masoon import (
 )
 from masoon.contrib.fastapi import MasoonFastAPI, add_exception_handlers
 from masoon.contrib.flask import MasoonFlask
+from tests.contrib.helpers import (
+    COOKIE_NAME,
+    DEFAULT_COOKIE_NAME,
+    FORBIDDEN,
+    NOT_AUTHENTICATED,
+    ROLES,
+    bearer,
+)
 from tests.fakes import FakeTime
-
-COOKIE_NAME = "sid"
-DEFAULT_COOKIE_NAME = "masoon_session"
-NOT_AUTHENTICATED = {"detail": "Not authenticated"}
-FORBIDDEN = {"detail": "Forbidden"}
-ROLES = [Role(name="editor", permissions=frozenset({"posts:edit"}))]
 
 
 def _authorizer() -> Authorizer:
@@ -150,10 +151,6 @@ def _build_app(*, init_app: bool = True, use_cookie: bool = True) -> App:
 @pytest.fixture
 def app() -> App:
     return _build_app()
-
-
-def bearer(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
 
 
 def assert_not_authenticated(app: App, path: str, headers: dict[str, str] | None = None) -> None:

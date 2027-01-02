@@ -1,4 +1,3 @@
-import asyncio
 import importlib
 import inspect
 import sys
@@ -12,62 +11,28 @@ from fastapi.testclient import TestClient
 
 from masoon import (
     AsyncAuthorizer,
-    AsyncInMemoryRoleAssignmentStore,
-    AsyncInMemorySessionStore,
     AsyncSessionManager,
-    Authorizer,
     Identity,
-    InMemoryRoleAssignmentStore,
     InMemorySessionStore,
     InvalidCredentialsError,
     PermissionDeniedError,
-    Role,
     SessionManager,
     UserAlreadyExistsError,
     enforce,
 )
 from masoon.contrib.fastapi import MasoonFastAPI, add_exception_handlers
+from tests.contrib.helpers import (
+    COOKIE_NAME,
+    DEFAULT_COOKIE_NAME,
+    MODES,
+    NOT_AUTHENTICATED,
+    bearer,
+    build_authorizer,
+    build_session_manager,
+    create_session,
+    revoke_session,
+)
 from tests.fakes import FakeTime
-
-COOKIE_NAME = "sid"
-DEFAULT_COOKIE_NAME = "masoon_session"
-NOT_AUTHENTICATED = {"detail": "Not authenticated"}
-ROLES = [Role(name="editor", permissions=frozenset({"posts:edit"}))]
-MODES = ["sync", "async"]
-
-
-def _create_session(sessions: SessionManager | AsyncSessionManager, identity: Identity) -> str:
-    if isinstance(sessions, AsyncSessionManager):
-        return asyncio.run(sessions.create(identity))
-    return sessions.create(identity)
-
-
-def _revoke_session(sessions: SessionManager | AsyncSessionManager, token: str) -> None:
-    if isinstance(sessions, AsyncSessionManager):
-        asyncio.run(sessions.revoke(token))
-    else:
-        sessions.revoke(token)
-
-
-def _session_manager(mode: str, clock: FakeTime) -> SessionManager | AsyncSessionManager:
-    if mode == "async":
-        return AsyncSessionManager(
-            store=AsyncInMemorySessionStore(),
-            validity=timedelta(hours=1),
-            clock=clock,
-        )
-    return SessionManager(store=InMemorySessionStore(), validity=timedelta(hours=1), clock=clock)
-
-
-def _authorizer(mode: str) -> Authorizer | AsyncAuthorizer:
-    if mode == "async":
-        async_assignments = AsyncInMemoryRoleAssignmentStore()
-        asyncio.run(async_assignments.assign(user_id="1", role_name="editor"))
-        return AsyncAuthorizer(roles=ROLES, assignments=async_assignments)
-
-    assignments = InMemoryRoleAssignmentStore()
-    assignments.assign(user_id="1", role_name="editor")
-    return Authorizer(roles=ROLES, assignments=assignments)
 
 
 @dataclass(frozen=True)
@@ -81,15 +46,15 @@ class App:
     mode: str
 
     def revoke(self, token: str) -> None:
-        _revoke_session(self.sessions, token)
+        revoke_session(self.sessions, token)
 
 
 def _build_app(session_mode: str, authorizer_mode: str, *, use_cookie: bool = True) -> App:
     clock = FakeTime()
-    sessions = _session_manager(session_mode, clock)
+    sessions = build_session_manager(session_mode, clock)
     masoon = MasoonFastAPI(
         sessions,
-        _authorizer(authorizer_mode),
+        build_authorizer(authorizer_mode),
         cookie_name=COOKIE_NAME,
         use_cookie=use_cookie,
     )
@@ -149,8 +114,8 @@ def _build_app(session_mode: str, authorizer_mode: str, *, use_cookie: bool = Tr
         sessions=sessions,
         masoon=masoon,
         clock=clock,
-        editor_token=_create_session(sessions, Identity(id="1", username="alice")),
-        viewer_token=_create_session(sessions, Identity(id="2", username="bob")),
+        editor_token=create_session(sessions, Identity(id="1", username="alice")),
+        viewer_token=create_session(sessions, Identity(id="2", username="bob")),
         mode=session_mode,
     )
 
@@ -160,10 +125,6 @@ def app(request: pytest.FixtureRequest) -> App:
     """Build the test app with sync or async session managers and authorizers."""
     mode: str = request.param
     return _build_app(mode, mode)
-
-
-def bearer(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
 
 
 def assert_not_authenticated(status_code: int, body: object, www_authenticate: str | None) -> None:
@@ -331,7 +292,7 @@ def test_permission_route_without_token_returns_401(app: App) -> None:
 
 @pytest.mark.parametrize("mode", MODES)
 def test_require_permission_without_authorizer_fails_at_setup(mode: str) -> None:
-    masoon = MasoonFastAPI(_session_manager(mode, FakeTime()))
+    masoon = MasoonFastAPI(build_session_manager(mode, FakeTime()))
 
     with pytest.raises(ValueError, match="Authorizer"):
         masoon.require_permission("posts:edit")
@@ -555,13 +516,13 @@ class SessionApp:
     token: str
 
     def revoke(self, token: str) -> None:
-        _revoke_session(self.sessions, token)
+        revoke_session(self.sessions, token)
 
 
 def _session_app(*, with_handlers: bool, mode: str = "sync") -> SessionApp:
     """Build an app whose route validates a session token itself."""
     clock = FakeTime()
-    sessions = _session_manager(mode, clock)
+    sessions = build_session_manager(mode, clock)
     fastapi_app = FastAPI()
     if with_handlers:
         add_exception_handlers(fastapi_app)
@@ -586,7 +547,7 @@ def _session_app(*, with_handlers: bool, mode: str = "sync") -> SessionApp:
         client=TestClient(fastapi_app, raise_server_exceptions=False),
         sessions=sessions,
         clock=clock,
-        token=_create_session(sessions, Identity(id="1", username="alice")),
+        token=create_session(sessions, Identity(id="1", username="alice")),
     )
 
 
@@ -712,7 +673,7 @@ def test_mixed_sync_and_async_setups(session_mode: str, authorizer_mode: str) ->
 
 
 def test_exception_handler_works_with_awaited_authorizer_in_async_route() -> None:
-    authorizer = _authorizer("async")
+    authorizer = build_authorizer("async")
     assert isinstance(authorizer, AsyncAuthorizer)
     fastapi_app = FastAPI()
     add_exception_handlers(fastapi_app)
@@ -837,7 +798,7 @@ def test_invalid_cookie_name_is_rejected(cookie_name: object, error: type[Except
 
 @pytest.mark.parametrize("mode", MODES)
 def test_cookie_is_ignored_by_default(mode: str) -> None:
-    sessions = _session_manager(mode, FakeTime())
+    sessions = build_session_manager(mode, FakeTime())
     masoon = MasoonFastAPI(sessions)
     fastapi_app = FastAPI()
 
@@ -845,7 +806,7 @@ def test_cookie_is_ignored_by_default(mode: str) -> None:
     def transfer(identity: Annotated[Identity, Depends(masoon.current_identity)]) -> dict[str, str]:
         return {"by": identity.id}
 
-    token = _create_session(sessions, Identity(id="1", username="alice"))
+    token = create_session(sessions, Identity(id="1", username="alice"))
     client = TestClient(fastapi_app)
     client.cookies.set(DEFAULT_COOKIE_NAME, token)
 
