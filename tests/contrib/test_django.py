@@ -5,7 +5,7 @@ import sys
 import threading
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 import django
@@ -50,6 +50,7 @@ from masoon import (
 from masoon.contrib.django import MasoonDjango, MasoonMiddleware
 from masoon.contrib.fastapi import MasoonFastAPI
 from masoon.contrib.flask import MasoonFlask
+from tests.fakes import FakeTime
 
 # Required by ROOT_URLCONF. Each test installs its own URL patterns.
 urlpatterns: list[URLPattern] = []
@@ -63,14 +64,6 @@ MODES = ["sync", "async"]
 
 type Sessions = SessionManager | AsyncSessionManager
 type AnyAuthorizer = Authorizer | AsyncAuthorizer
-
-
-class FakeTime:
-    def __init__(self) -> None:
-        self.now = datetime(2026, 12, 12, tzinfo=UTC)
-
-    def __call__(self) -> datetime:
-        return self.now
 
 
 def _sessions(mode: str, clock: FakeTime) -> Sessions:

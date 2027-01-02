@@ -3,7 +3,7 @@ import importlib
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Annotated
 
 import pytest
@@ -29,20 +29,13 @@ from masoon import (
 )
 from masoon.contrib.fastapi import MasoonFastAPI, add_exception_handlers
 from masoon.contrib.flask import MasoonFlask
+from tests.fakes import FakeTime
 
 COOKIE_NAME = "sid"
 DEFAULT_COOKIE_NAME = "masoon_session"
 NOT_AUTHENTICATED = {"detail": "Not authenticated"}
 FORBIDDEN = {"detail": "Forbidden"}
 ROLES = [Role(name="editor", permissions=frozenset({"posts:edit"}))]
-
-
-class FakeTime:
-    def __init__(self) -> None:
-        self.now = datetime(2026, 12, 10, tzinfo=UTC)
-
-    def __call__(self) -> datetime:
-        return self.now
 
 
 def _authorizer() -> Authorizer:

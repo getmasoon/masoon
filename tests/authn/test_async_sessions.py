@@ -1,6 +1,6 @@
 import hashlib
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
@@ -8,14 +8,7 @@ from masoon.authn.sessions import AsyncSessionManager
 from masoon.errors import InvalidSessionError
 from masoon.storage.memory import AsyncInMemorySessionStore
 from masoon.types import Identity
-
-
-class FakeTime:
-    def __init__(self) -> None:
-        self.now = datetime(2026, 11, 11, tzinfo=UTC)
-
-    def __call__(self) -> datetime:
-        return self.now
+from tests.fakes import FakeTime
 
 
 @dataclass(frozen=True)

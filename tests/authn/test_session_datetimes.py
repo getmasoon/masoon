@@ -42,6 +42,8 @@ class NoOffset(tzinfo):
         return "none"
 
 
+# Not the shared FakeTime from tests.fakes: this clock must also return naive datetimes
+# and values that are not datetimes at all, to imitate a broken clock.
 class FakeClock:
     """A clock that returns a fixed time, which a test can move forward."""
 

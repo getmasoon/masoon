@@ -3,7 +3,7 @@ import importlib
 import inspect
 import sys
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Annotated
 
 import pytest
@@ -27,20 +27,13 @@ from masoon import (
     enforce,
 )
 from masoon.contrib.fastapi import MasoonFastAPI, add_exception_handlers
+from tests.fakes import FakeTime
 
 COOKIE_NAME = "sid"
 DEFAULT_COOKIE_NAME = "masoon_session"
 NOT_AUTHENTICATED = {"detail": "Not authenticated"}
 ROLES = [Role(name="editor", permissions=frozenset({"posts:edit"}))]
 MODES = ["sync", "async"]
-
-
-class FakeTime:
-    def __init__(self) -> None:
-        self.now = datetime(2026, 11, 18, tzinfo=UTC)
-
-    def __call__(self) -> datetime:
-        return self.now
 
 
 def _create_session(sessions: SessionManager | AsyncSessionManager, identity: Identity) -> str:
