@@ -56,14 +56,15 @@ def _collect_permissions(
         raise TypeError(msg)
 
     # Read the names once, so a generator is not used up by the checks.
-    names: list[object] = list(role_names)
-    for name in names:
+    names: list[str] = []
+    for name in role_names:
         if not isinstance(name, str):
             msg = (
                 f"get_roles returned a role name of type {type(name).__name__} for user "
                 f"'{user_id}'; role names must be strings."
             )
             raise TypeError(msg)
+        names.append(name)
 
     permissions: set[str] = set()
     for role_name in names:

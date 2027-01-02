@@ -4,7 +4,7 @@ Requires the optional ``django`` extra: ``pip install 'masoon[django]'``.
 """
 
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import wraps
 from typing import Any, Concatenate, cast
@@ -245,7 +245,10 @@ class MasoonDjango:
 
     def _token(self, request: HttpRequest) -> str | None:
         """Return the session token of the request: the bearer header first, then the cookie."""
-        token = bearer_token(request.headers.get("Authorization"))
+        # Django defines headers as a cached_property, which some type checkers, such as
+        # pyright, do not see through, so say what it holds.
+        headers = cast("Mapping[str, str]", request.headers)
+        token = bearer_token(headers.get("Authorization"))
         if token is None and self._use_cookie:
             token = request.COOKIES.get(self._cookie_name) or None
         return token
