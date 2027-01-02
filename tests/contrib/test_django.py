@@ -968,3 +968,25 @@ def test_sync_class_based_view_with_async_managers_is_still_rejected() -> None:
         pytest.raises(TypeError, match="is synchronous"),
     ):
         Client().get("/profile")
+
+
+def test_method_decorator_on_dispatch_protects_every_method_of_a_sync_view() -> None:
+    sessions = build_session_manager("sync", FakeTime())
+    masoon = MasoonDjango(sessions, build_authorizer("sync"))
+
+    @method_decorator(masoon.login_required, name="dispatch")
+    class ProfileView(View):
+        def get(self, request: HttpRequest) -> HttpResponse:
+            return JsonResponse({"id": masoon.current_identity(request).id})
+
+        def delete(self, request: HttpRequest) -> HttpResponse:
+            return JsonResponse({"deleted": masoon.current_identity(request).id})
+
+    token = create_session(sessions, Identity(id="1", username="apple"))
+    with override_settings(ROOT_URLCONF=_urlconf([path("profile", ProfileView.as_view())])):
+        client = Client()
+
+        assert_not_authenticated(client.get("/profile"))
+        assert_not_authenticated(client.delete("/profile"))
+        assert body(client.get("/profile", headers=bearer(token))) == {"id": "1"}
+        assert body(client.delete("/profile", headers=bearer(token))) == {"deleted": "1"}

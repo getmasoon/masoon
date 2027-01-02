@@ -201,6 +201,17 @@ class MasoonDjango:
         The view responds with 401 if the token is missing, invalid, expired, or
         revoked.
 
+        To protect a method of a class-based view, wrap the decorator with Django's
+        ``method_decorator``::
+
+            class ProfileView(View):
+                @method_decorator(masoon.login_required)
+                def get(self, request: HttpRequest) -> HttpResponse: ...
+
+        ``@method_decorator(masoon.login_required, name="dispatch")`` on the class
+        protects every method of a synchronous class-based view. For an async one,
+        decorate each method, because Django's ``dispatch`` is synchronous.
+
         Raises:
             TypeError: If a synchronous view is used with an ``AsyncSessionManager``.
                 This happens when the view is defined, not during a request. Also if
@@ -219,6 +230,13 @@ class MasoonDjango:
         The view authenticates the request first, then checks the permission. It
         responds with 401 if the session token is not valid, and with 403 if the user
         does not have the permission.
+
+        To protect a method of a class-based view, wrap the decorator with Django's
+        ``method_decorator``, as shown in ``login_required``::
+
+            class PostView(View):
+                @method_decorator(masoon.require_permission("posts:edit"))
+                def put(self, request: HttpRequest, post_id: int) -> HttpResponse: ...
 
         Raises:
             ValueError: If no authorizer was given to ``MasoonDjango``.

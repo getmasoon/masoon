@@ -1059,6 +1059,39 @@ How the integration works:
 - **Order of decorators.** Put Django's own decorators, such as `require_POST` or
   `csrf_exempt`, above the Masoon decorator.
 
+### Class-based views
+
+Masoon's decorators expect the request as the first argument, so wrap them with Django's
+`method_decorator` to protect the methods of a class-based view. Continuing the example
+above:
+
+```python
+from django.utils.decorators import method_decorator
+from django.views import View
+
+
+# The API only accepts bearer tokens, so the view is exempt from CSRF. See "CSRF" below.
+@method_decorator(csrf_exempt, name="dispatch")
+class PostView(View):
+    @method_decorator(masoon.login_required)
+    def get(self, request: HttpRequest, post_id: int) -> HttpResponse:
+        return JsonResponse({"post": post_id, "reader": masoon.current_identity(request).username})
+
+    @method_decorator(masoon.require_permission("posts:edit"))
+    def put(self, request: HttpRequest, post_id: int) -> HttpResponse:
+        return JsonResponse({"edited": post_id, "by": masoon.current_identity(request).username})
+
+
+urlpatterns += [path("v2/posts/<int:post_id>", PostView.as_view())]
+```
+
+- **Every method at once.** `@method_decorator(masoon.login_required, name="dispatch")` on
+  the class protects all of its methods. This only works for synchronous views: Django's
+  `dispatch` is synchronous, so decorate each method of an async view instead.
+- **Without `method_decorator`**, the decorator would get the view instance instead of the
+  request, so the first request to the view raises a `TypeError` that says to use
+  `method_decorator`.
+
 ### Async views
 
 Django runs `async def` views natively, so `MasoonDjango` accepts the async classes too:
